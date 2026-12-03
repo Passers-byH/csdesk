@@ -62,6 +62,7 @@ func NewEngine(pool *pgxpool.Pool, embed *embedclient.Client) *Engine {
 			log.Printf("rag seed: %v", err)
 		}
 	}
+	e.ensurePrivateSamples()
 	return e
 }
 
@@ -79,42 +80,42 @@ func (e *Engine) seed() error {
 		{
 			ID: uuid.NewString(), Title: "如何修改登录密码", Category: "account",
 			Content: "在「我的-账号安全」中点击修改密码。需要验证原密码与手机验证码。若忘记原密码，可通过绑定手机号重置。重置后原设备需重新登录。",
-			Tags: []string{"密码", "账号", "登录"}, UpdatedAt: now, Enabled: true,
+			Tags: []string{"密码", "账号", "登录"}, UpdatedAt: now, Enabled: true, Visibility: "public",
 		},
 		{
 			ID: uuid.NewString(), Title: "订单退款规则", Category: "billing",
 			Content: "未发货订单可在订单详情申请全额退款，一般 1-3 个工作日原路退回。已发货未签收可拦截退款。签收后 7 日内可申请退货退款，需保持商品完好。虚拟商品与定制商品不支持无理由退款。",
-			Tags: []string{"退款", "订单", "账单"}, UpdatedAt: now, Enabled: true,
+			Tags: []string{"退款", "订单", "账单"}, UpdatedAt: now, Enabled: true, Visibility: "public",
 		},
 		{
 			ID: uuid.NewString(), Title: "物流查询与时效", Category: "product",
 			Content: "下单后可在订单详情查看物流单号。普通快递 48 小时内揽收，偏远地区 3-7 天送达。超时未更新可联系在线客服登记催件。",
-			Tags: []string{"物流", "快递", "配送"}, UpdatedAt: now, Enabled: true,
+			Tags: []string{"物流", "快递", "配送"}, UpdatedAt: now, Enabled: true, Visibility: "public",
 		},
 		{
 			ID: uuid.NewString(), Title: "会员积分说明", Category: "product",
 			Content: "每消费 1 元积 1 分，积分可在积分商城兑换优惠券。积分有效期为获取之日起 12 个月，过期自动清零。退款订单对应积分会扣回。",
-			Tags: []string{"积分", "会员", "优惠"}, UpdatedAt: now, Enabled: true,
+			Tags: []string{"积分", "会员", "优惠"}, UpdatedAt: now, Enabled: true, Visibility: "public",
 		},
 		{
 			ID: uuid.NewString(), Title: "发票开具流程", Category: "billing",
 			Content: "在订单详情点击申请发票，填写抬头与税号。电子发票一般 24 小时内发送至邮箱。纸质发票随下一单发出或单独邮寄。一个月内可换开一次。",
-			Tags: []string{"发票", "税务", "账单"}, UpdatedAt: now, Enabled: true,
+			Tags: []string{"发票", "税务", "账单"}, UpdatedAt: now, Enabled: true, Visibility: "public",
 		},
 		{
 			ID: uuid.NewString(), Title: "App 闪退排查", Category: "technical",
 			Content: "请先确认系统版本与 App 版本为最新。清理缓存后重启。若仍闪退，提供机型、系统版本与崩溃时间，技术支持将协助排查。安卓可尝试关闭省电限制。",
-			Tags: []string{"闪退", "故障", "技术"}, UpdatedAt: now, Enabled: true,
+			Tags: []string{"闪退", "故障", "技术"}, UpdatedAt: now, Enabled: true, Visibility: "public",
 		},
 		{
 			ID: uuid.NewString(), Title: "转人工客服说明", Category: "general",
 			Content: "智能助手可处理常见问题。若需人工协助，请回复「转人工」或点击转人工按钮。系统会根据问题类型分配账单、产品或技术客服。工作时间 9:00-22:00。",
-			Tags: []string{"转人工", "客服", "人工"}, UpdatedAt: now, Enabled: true,
+			Tags: []string{"转人工", "客服", "人工"}, UpdatedAt: now, Enabled: true, Visibility: "public",
 		},
 		{
 			ID: uuid.NewString(), Title: "优惠券使用规则", Category: "billing",
 			Content: "优惠券需在有效期内使用，结算页自动匹配最优券。部分券不可与满减叠加。逾期未使用将自动失效，不支持延期。",
-			Tags: []string{"优惠券", "促销", "账单"}, UpdatedAt: now, Enabled: true,
+			Tags: []string{"优惠券", "促销", "账单"}, UpdatedAt: now, Enabled: true, Visibility: "public",
 		},
 	}
 	for _, d := range samples {
@@ -125,11 +126,36 @@ func (e *Engine) seed() error {
 	return e.reload()
 }
 
+func (e *Engine) ensurePrivateSamples() {
+	now := time.Now().UnixMilli()
+	samples := []store.KnowledgeDoc{
+		{
+			ID: "kb-private-billing-refund", Title: "账单组内部退款核对口径", Category: "billing",
+			Content: "账单组私有口径：大额退款需先核对支付渠道流水号，再由组长审批。本组外坐席不得引用本条。",
+			Tags: []string{"退款", "内部", "账单组"}, UpdatedAt: now, Enabled: true,
+			Visibility: "private", GroupID: "billing",
+		},
+		{
+			ID: "kb-private-tech-crash", Title: "技术组内部崩溃日志路径", Category: "technical",
+			Content: "技术组私有资料：安卓崩溃日志默认路径 /sdcard/Android/data/.../crash，iOS 需引导用户导出 sysdiagnose。本组外坐席不得引用本条。",
+			Tags: []string{"闪退", "日志", "技术组"}, UpdatedAt: now, Enabled: true,
+			Visibility: "private", GroupID: "technical",
+		},
+	}
+	for _, d := range samples {
+		if _, ok := e.Get(d.ID); ok {
+			continue
+		}
+		e.Upsert(d)
+	}
+}
+
 func (e *Engine) reload() error {
 	ctx, cancel := e.ctx()
 	defer cancel()
 	rows, err := e.pool.Query(ctx, `
-		SELECT id, title, category, content, tags, updated_at, enabled
+		SELECT id, title, category, content, tags, updated_at, enabled,
+		       COALESCE(NULLIF(visibility,''), 'public'), COALESCE(group_id, '')
 		FROM knowledge_docs
 	`)
 	if err != nil {
@@ -140,13 +166,19 @@ func (e *Engine) reload() error {
 	for rows.Next() {
 		var d store.KnowledgeDoc
 		var tags []string
-		if err := rows.Scan(&d.ID, &d.Title, &d.Category, &d.Content, &tags, &d.UpdatedAt, &d.Enabled); err != nil {
+		if err := rows.Scan(&d.ID, &d.Title, &d.Category, &d.Content, &tags, &d.UpdatedAt, &d.Enabled, &d.Visibility, &d.GroupID); err != nil {
 			continue
 		}
 		if tags == nil {
 			tags = []string{}
 		}
 		d.Tags = tags
+		d.Visibility = store.NormalizeKBVisibility(d.Visibility)
+		if d.Visibility == "private" {
+			d.GroupID = store.NormalizeGroupID(d.GroupID)
+		} else {
+			d.GroupID = ""
+		}
 		cp := d
 		next[d.ID] = &cp
 	}
@@ -156,15 +188,26 @@ func (e *Engine) reload() error {
 	return nil
 }
 
-func (e *Engine) persistDoc(doc store.KnowledgeDoc) error {
-	ctx, cancel := e.ctx()
-	defer cancel()
+func normalizeDoc(doc store.KnowledgeDoc) store.KnowledgeDoc {
 	if doc.Tags == nil {
 		doc.Tags = []string{}
 	}
+	doc.Visibility = store.NormalizeKBVisibility(doc.Visibility)
+	if doc.Visibility == "private" {
+		doc.GroupID = store.NormalizeGroupID(doc.GroupID)
+	} else {
+		doc.GroupID = ""
+	}
+	return doc
+}
+
+func (e *Engine) persistDoc(doc store.KnowledgeDoc) error {
+	ctx, cancel := e.ctx()
+	defer cancel()
+	doc = normalizeDoc(doc)
 	_, err := e.pool.Exec(ctx, `
-		INSERT INTO knowledge_docs (id, title, category, content, tags, updated_at, enabled)
-		VALUES ($1,$2,$3,$4,$5,$6,$7)
+		INSERT INTO knowledge_docs (id, title, category, content, tags, updated_at, enabled, visibility, group_id)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
 		ON CONFLICT (id) DO UPDATE SET
 			title=EXCLUDED.title,
 			category=EXCLUDED.category,
@@ -172,22 +215,45 @@ func (e *Engine) persistDoc(doc store.KnowledgeDoc) error {
 			tags=EXCLUDED.tags,
 			updated_at=EXCLUDED.updated_at,
 			enabled=EXCLUDED.enabled,
+			visibility=EXCLUDED.visibility,
+			group_id=EXCLUDED.group_id,
 			embedding=NULL,
 			embedding_model='',
 			embedded_at=0
-	`, doc.ID, doc.Title, doc.Category, doc.Content, doc.Tags, doc.UpdatedAt, doc.Enabled)
+	`, doc.ID, doc.Title, doc.Category, doc.Content, doc.Tags, doc.UpdatedAt, doc.Enabled, doc.Visibility, doc.GroupID)
 	return err
 }
 
+// Access controls which knowledge docs may be listed or retrieved.
+type Access struct {
+	GroupID    string // viewer's CS group
+	AllowAdmin bool   // admin sees/manages all private docs
+	PublicOnly bool   // AI triage: only public knowledge
+}
+
 func (e *Engine) List() []store.KnowledgeDoc {
+	return e.ListFor(Access{AllowAdmin: true})
+}
+
+func (e *Engine) ListFor(access Access) []store.KnowledgeDoc {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 	out := make([]store.KnowledgeDoc, 0, len(e.docs))
 	for _, d := range e.docs {
+		if !docAllowed(*d, access) {
+			continue
+		}
 		out = append(out, *d)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].UpdatedAt > out[j].UpdatedAt })
 	return out
+}
+
+func docAllowed(doc store.KnowledgeDoc, access Access) bool {
+	if access.PublicOnly {
+		return store.NormalizeKBVisibility(doc.Visibility) == "public"
+	}
+	return store.KBVisibleTo(doc, access.GroupID, access.AllowAdmin)
 }
 
 func (e *Engine) Get(id string) (*store.KnowledgeDoc, bool) {
@@ -206,9 +272,7 @@ func (e *Engine) Upsert(doc store.KnowledgeDoc) store.KnowledgeDoc {
 		doc.ID = uuid.NewString()
 	}
 	doc.UpdatedAt = time.Now().UnixMilli()
-	if doc.Tags == nil {
-		doc.Tags = []string{}
-	}
+	doc = normalizeDoc(doc)
 	if err := e.persistDoc(doc); err != nil {
 		log.Printf("rag upsert: %v", err)
 	}
@@ -319,22 +383,26 @@ func (e *Engine) ReindexAll() ReindexResult {
 }
 
 func (e *Engine) Retrieve(query string, topK int) []Hit {
+	return e.RetrieveFor(query, topK, Access{PublicOnly: true})
+}
+
+func (e *Engine) RetrieveFor(query string, topK int, access Access) []Hit {
 	if topK <= 0 {
 		topK = 3
 	}
-	kw := e.retrieveKeyword(query, topK*2)
-	vec := e.retrieveVector(query, topK*2)
+	kw := e.retrieveKeyword(query, topK*2, access)
+	vec := e.retrieveVector(query, topK*2, access)
 	return mergeHits(kw, vec, topK)
 }
 
-func (e *Engine) retrieveKeyword(query string, topK int) []Hit {
+func (e *Engine) retrieveKeyword(query string, topK int, access Access) []Hit {
 	tokens := tokenize(query)
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 
 	hits := make([]Hit, 0)
 	for _, d := range e.docs {
-		if !d.Enabled {
+		if !d.Enabled || !docAllowed(*d, access) {
 			continue
 		}
 		score := scoreDoc(tokens, d)
@@ -355,17 +423,23 @@ func (e *Engine) retrieveKeyword(query string, topK int) []Hit {
 	return hits
 }
 
-func (e *Engine) retrieveVector(query string, topK int) []Hit {
+func (e *Engine) retrieveVector(query string, topK int, access Access) []Hit {
 	if e.embed == nil {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	raw, err := e.embed.Search(ctx, query, topK)
+	raw, err := e.embed.Search(ctx, query, topK, embedclient.SearchFilter{
+		PublicOnly: access.PublicOnly,
+		GroupID:    access.GroupID,
+		AllowAdmin: access.AllowAdmin,
+	})
 	if err != nil {
 		log.Printf("rag middleware search: %v", err)
 		return nil
 	}
+	e.mu.RLock()
+	defer e.mu.RUnlock()
 	hits := make([]Hit, 0, len(raw))
 	for _, h := range raw {
 		scaled := h.Score * 4.0
@@ -375,9 +449,17 @@ func (e *Engine) retrieveVector(query string, topK int) []Hit {
 		d := store.KnowledgeDoc{
 			ID: h.DocID, Title: h.Title, Category: h.Category,
 			Content: h.Content, Tags: h.Tags, Enabled: true,
+			Visibility: h.Visibility, GroupID: h.GroupID,
 		}
 		if d.Tags == nil {
 			d.Tags = []string{}
+		}
+		// Defense in depth: also check in-memory doc metadata when present.
+		if cached, ok := e.docs[d.ID]; ok {
+			d = *cached
+		}
+		if !docAllowed(d, access) {
+			continue
 		}
 		hits = append(hits, Hit{
 			Doc:     d,

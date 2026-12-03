@@ -20,12 +20,20 @@ type Client struct {
 }
 
 type Hit struct {
-	DocID    string   `json:"doc_id"`
-	Title    string   `json:"title"`
-	Category string   `json:"category"`
-	Content  string   `json:"content"`
-	Tags     []string `json:"tags"`
-	Score    float64  `json:"score"`
+	DocID      string   `json:"doc_id"`
+	Title      string   `json:"title"`
+	Category   string   `json:"category"`
+	Content    string   `json:"content"`
+	Tags       []string `json:"tags"`
+	Score      float64  `json:"score"`
+	Visibility string   `json:"visibility"`
+	GroupID    string   `json:"group_id"`
+}
+
+type SearchFilter struct {
+	PublicOnly bool
+	GroupID    string
+	AllowAdmin bool
 }
 
 type Health struct {
@@ -76,8 +84,14 @@ func (c *Client) Ready(ctx context.Context) bool {
 	return err == nil && h.OK && h.Ready
 }
 
-func (c *Client) Search(ctx context.Context, query string, topK int) ([]Hit, error) {
-	payload, _ := json.Marshal(map[string]any{"query": query, "top_k": topK})
+func (c *Client) Search(ctx context.Context, query string, topK int, filter SearchFilter) ([]Hit, error) {
+	payload, _ := json.Marshal(map[string]any{
+		"query":       query,
+		"top_k":       topK,
+		"public_only": filter.PublicOnly,
+		"group_id":    filter.GroupID,
+		"allow_admin": filter.AllowAdmin,
+	})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/v1/search", bytes.NewReader(payload))
 	if err != nil {
 		return nil, err
@@ -102,12 +116,19 @@ func (c *Client) Search(ctx context.Context, query string, topK int) ([]Hit, err
 }
 
 func (c *Client) Index(ctx context.Context, doc store.KnowledgeDoc) error {
+	vis := store.NormalizeKBVisibility(doc.Visibility)
+	groupID := ""
+	if vis == "private" {
+		groupID = store.NormalizeGroupID(doc.GroupID)
+	}
 	payload, _ := json.Marshal(map[string]any{
-		"doc_id":   doc.ID,
-		"title":    doc.Title,
-		"category": doc.Category,
-		"content":  doc.Content,
-		"tags":     doc.Tags,
+		"doc_id":     doc.ID,
+		"title":      doc.Title,
+		"category":   doc.Category,
+		"content":    doc.Content,
+		"tags":       doc.Tags,
+		"visibility": vis,
+		"group_id":   groupID,
 	})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/v1/index", bytes.NewReader(payload))
 	if err != nil {

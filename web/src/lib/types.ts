@@ -60,6 +60,8 @@ export interface CSGroup {
   sortOrder: number
 }
 
+export type KnowledgeVisibility = 'public' | 'private'
+
 export interface KnowledgeDoc {
   id: string
   title: string
@@ -68,6 +70,8 @@ export interface KnowledgeDoc {
   tags: string[]
   updatedAt: number
   enabled: boolean
+  visibility: KnowledgeVisibility
+  groupId?: string
 }
 
 export interface RagHit {

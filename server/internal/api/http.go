@@ -379,10 +379,47 @@ func (s *Server) handleQueue(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, s.filterSessionsForViewer(out, claims))
 }
 
+func (s *Server) kbAccess(claims *auth.Claims) rag.Access {
+	groupID, isAdmin := s.viewerGroup(claims)
+	return rag.Access{GroupID: groupID, AllowAdmin: isAdmin}
+}
+
+func (s *Server) prepareKBDoc(claims *auth.Claims, doc store.KnowledgeDoc) (store.KnowledgeDoc, error) {
+	groupID, isAdmin := s.viewerGroup(claims)
+	doc.Visibility = store.NormalizeKBVisibility(doc.Visibility)
+	if !isAdmin {
+		// CS may only maintain private docs for their own group.
+		doc.Visibility = "private"
+		doc.GroupID = groupID
+	} else if doc.Visibility == "private" {
+		doc.GroupID = store.NormalizeGroupID(doc.GroupID)
+		if doc.GroupID == "" {
+			return doc, errBadRequest("private knowledge requires groupId")
+		}
+	} else {
+		doc.GroupID = ""
+	}
+	return doc, nil
+}
+
+func (s *Server) canManageKB(claims *auth.Claims, doc store.KnowledgeDoc) bool {
+	_, isAdmin := s.viewerGroup(claims)
+	if isAdmin {
+		return true
+	}
+	groupID, _ := s.viewerGroup(claims)
+	return store.NormalizeKBVisibility(doc.Visibility) == "private" && store.SameGroup(doc.GroupID, groupID)
+}
+
 func (s *Server) handleKB(w http.ResponseWriter, r *http.Request) {
+	claims, ok := s.requireAuth(w, r, "admin", "cs")
+	if !ok {
+		return
+	}
+	access := s.kbAccess(claims)
 	switch r.Method {
 	case http.MethodGet:
-		writeJSON(w, 200, s.RAG.List())
+		writeJSON(w, 200, s.RAG.ListFor(access))
 	case http.MethodPost:
 		var doc store.KnowledgeDoc
 		if err := readJSON(r, &doc); err != nil {
@@ -393,8 +430,13 @@ func (s *Server) handleKB(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 400, map[string]string{"error": "title and content required"})
 			return
 		}
-		doc.Enabled = true
-		writeJSON(w, 200, s.RAG.Upsert(doc))
+		prepared, err := s.prepareKBDoc(claims, doc)
+		if err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		prepared.Enabled = true
+		writeJSON(w, 200, s.RAG.Upsert(prepared))
 	default:
 		writeJSON(w, 405, map[string]string{"error": "method not allowed"})
 	}
@@ -418,23 +460,51 @@ func (s *Server) handleKBItem(w http.ResponseWriter, r *http.Request) {
 		s.handleKBReindex(w, r)
 		return
 	}
+	claims, ok := s.requireAuth(w, r, "admin", "cs")
+	if !ok {
+		return
+	}
+	access := s.kbAccess(claims)
 	switch r.Method {
 	case http.MethodGet:
-		doc, ok := s.RAG.Get(id)
-		if !ok {
+		doc, found := s.RAG.Get(id)
+		if !found || !store.KBVisibleTo(*doc, access.GroupID, access.AllowAdmin) {
 			writeJSON(w, 404, map[string]string{"error": "not found"})
 			return
 		}
 		writeJSON(w, 200, doc)
 	case http.MethodPut:
+		existing, found := s.RAG.Get(id)
+		if !found {
+			writeJSON(w, 404, map[string]string{"error": "not found"})
+			return
+		}
+		if !s.canManageKB(claims, *existing) {
+			writeJSON(w, 403, map[string]string{"error": "只能管理本组私有知识库"})
+			return
+		}
 		var doc store.KnowledgeDoc
 		if err := readJSON(r, &doc); err != nil {
 			writeJSON(w, 400, map[string]string{"error": "invalid json"})
 			return
 		}
 		doc.ID = id
-		writeJSON(w, 200, s.RAG.Upsert(doc))
+		prepared, err := s.prepareKBDoc(claims, doc)
+		if err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, s.RAG.Upsert(prepared))
 	case http.MethodDelete:
+		existing, found := s.RAG.Get(id)
+		if !found {
+			writeJSON(w, 404, map[string]string{"error": "not found"})
+			return
+		}
+		if !s.canManageKB(claims, *existing) {
+			writeJSON(w, 403, map[string]string{"error": "只能管理本组私有知识库"})
+			return
+		}
 		if !s.RAG.Delete(id) {
 			writeJSON(w, 404, map[string]string{"error": "not found"})
 			return
@@ -450,8 +520,12 @@ func (s *Server) handleKBSearch(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 405, map[string]string{"error": "method not allowed"})
 		return
 	}
+	claims, ok := s.requireAuth(w, r, "admin", "cs")
+	if !ok {
+		return
+	}
 	q := r.URL.Query().Get("q")
-	writeJSON(w, 200, s.RAG.Retrieve(q, 5))
+	writeJSON(w, 200, s.RAG.RetrieveFor(q, 5, s.kbAccess(claims)))
 }
 
 func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
@@ -485,7 +559,7 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 		"stageClosed":   closedN,
 		"queueLen":      s.Store.QueueLen(),
 		"csOnline":      online,
-		"knowledgeDocs": len(s.RAG.List()),
+		"knowledgeDocs": len(s.RAG.ListFor(rag.Access{AllowAdmin: true})),
 		"llmReady":      llmReady,
 		"kbEmbedded":    embed.Embedded,
 		"kbPending":     embed.Pending,

@@ -55,13 +55,37 @@ type ChatMessage struct {
 }
 
 type KnowledgeDoc struct {
-	ID        string   `json:"id"`
-	Title     string   `json:"title"`
-	Category  string   `json:"category"`
-	Content   string   `json:"content"`
-	Tags      []string `json:"tags"`
-	UpdatedAt int64    `json:"updatedAt"`
-	Enabled   bool     `json:"enabled"`
+	ID         string   `json:"id"`
+	Title      string   `json:"title"`
+	Category   string   `json:"category"`
+	Content    string   `json:"content"`
+	Tags       []string `json:"tags"`
+	UpdatedAt  int64    `json:"updatedAt"`
+	Enabled    bool     `json:"enabled"`
+	Visibility string   `json:"visibility"` // public | private
+	GroupID    string   `json:"groupId"`    // required when private
+}
+
+// NormalizeKBVisibility returns public or private.
+func NormalizeKBVisibility(v string) string {
+	if strings.EqualFold(strings.TrimSpace(v), "private") {
+		return "private"
+	}
+	return "public"
+}
+
+// KBVisibleTo reports whether a knowledge doc may be used by the viewer.
+// Public docs are visible to everyone. Private docs are only for the owning
+// group (or admins when allowAdmin is true).
+func KBVisibleTo(doc KnowledgeDoc, viewerGroup string, allowAdmin bool) bool {
+	vis := NormalizeKBVisibility(doc.Visibility)
+	if vis == "public" {
+		return true
+	}
+	if allowAdmin {
+		return true
+	}
+	return SameGroup(doc.GroupID, viewerGroup)
 }
 
 // Store is the persistence API used by Hub and REST handlers.

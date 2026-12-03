@@ -3,26 +3,37 @@ package embedmw
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 type Doc struct {
-	ID       string   `json:"doc_id"`
-	Title    string   `json:"title"`
-	Category string   `json:"category"`
-	Content  string   `json:"content"`
-	Tags     []string `json:"tags"`
+	ID         string   `json:"doc_id"`
+	Title      string   `json:"title"`
+	Category   string   `json:"category"`
+	Content    string   `json:"content"`
+	Tags       []string `json:"tags"`
+	Visibility string   `json:"visibility"`
+	GroupID    string   `json:"group_id"`
 }
 
 type Hit struct {
-	DocID    string   `json:"doc_id"`
-	Title    string   `json:"title"`
-	Category string   `json:"category"`
-	Content  string   `json:"content"`
-	Tags     []string `json:"tags"`
-	Score    float64  `json:"score"`
+	DocID      string   `json:"doc_id"`
+	Title      string   `json:"title"`
+	Category   string   `json:"category"`
+	Content    string   `json:"content"`
+	Tags       []string `json:"tags"`
+	Score      float64  `json:"score"`
+	Visibility string   `json:"visibility"`
+	GroupID    string   `json:"group_id"`
+}
+
+type SearchFilter struct {
+	PublicOnly bool
+	GroupID    string
+	AllowAdmin bool
 }
 
 type Store struct {
@@ -56,6 +67,13 @@ func (s *Store) EnsureSchema(ctx context.Context) error {
 	_, err = s.pool.Exec(ctx, `
 		CREATE INDEX IF NOT EXISTS idx_kb_vectors_hnsw
 		ON kb_vectors USING hnsw (embedding vector_cosine_ops)`)
+	if err != nil {
+		return err
+	}
+	_, err = s.pool.Exec(ctx, `
+		ALTER TABLE kb_vectors
+			ADD COLUMN IF NOT EXISTS visibility TEXT NOT NULL DEFAULT 'public',
+			ADD COLUMN IF NOT EXISTS group_id TEXT NOT NULL DEFAULT ''`)
 	return err
 }
 
@@ -73,9 +91,17 @@ func (s *Store) Index(ctx context.Context, doc Doc, vec []float32, model string)
 	}
 	now := time.Now().UnixMilli()
 	lit := FormatVector(vec)
+	vis := strings.TrimSpace(doc.Visibility)
+	if vis != "private" {
+		vis = "public"
+	}
+	groupID := strings.TrimSpace(doc.GroupID)
+	if vis != "private" {
+		groupID = ""
+	}
 	_, err := s.pool.Exec(ctx, `
-		INSERT INTO kb_vectors (doc_id, title, category, content, tags, embedding, model, updated_at)
-		VALUES ($1,$2,$3,$4,$5,$6::vector,$7,$8)
+		INSERT INTO kb_vectors (doc_id, title, category, content, tags, embedding, model, updated_at, visibility, group_id)
+		VALUES ($1,$2,$3,$4,$5,$6::vector,$7,$8,$9,$10)
 		ON CONFLICT (doc_id) DO UPDATE SET
 			title=EXCLUDED.title,
 			category=EXCLUDED.category,
@@ -83,8 +109,10 @@ func (s *Store) Index(ctx context.Context, doc Doc, vec []float32, model string)
 			tags=EXCLUDED.tags,
 			embedding=EXCLUDED.embedding,
 			model=EXCLUDED.model,
-			updated_at=EXCLUDED.updated_at
-	`, doc.ID, doc.Title, doc.Category, doc.Content, doc.Tags, lit, model, now)
+			updated_at=EXCLUDED.updated_at,
+			visibility=EXCLUDED.visibility,
+			group_id=EXCLUDED.group_id
+	`, doc.ID, doc.Title, doc.Category, doc.Content, doc.Tags, lit, model, now, vis, groupID)
 	if err != nil {
 		return err
 	}
@@ -107,16 +135,32 @@ func (s *Store) Delete(ctx context.Context, docID string) error {
 	return err
 }
 
-func (s *Store) Search(ctx context.Context, vec []float32, topK int) ([]Hit, error) {
+func (s *Store) Search(ctx context.Context, vec []float32, topK int, filter SearchFilter) ([]Hit, error) {
 	lit := FormatVector(vec)
-	rows, err := s.pool.Query(ctx, `
+	where := `embedding IS NOT NULL`
+	args := []any{lit}
+	argN := 2
+	if filter.PublicOnly {
+		where += ` AND COALESCE(NULLIF(visibility,''), 'public') = 'public'`
+	} else if !filter.AllowAdmin {
+		where += fmt.Sprintf(` AND (
+			COALESCE(NULLIF(visibility,''), 'public') = 'public'
+			OR (visibility = 'private' AND group_id = $%d)
+		)`, argN)
+		args = append(args, strings.TrimSpace(filter.GroupID))
+		argN++
+	}
+	args = append(args, topK)
+	q := fmt.Sprintf(`
 		SELECT doc_id, title, category, content, tags,
-		       1 - (embedding <=> $1::vector) AS score
+		       1 - (embedding <=> $1::vector) AS score,
+		       COALESCE(NULLIF(visibility,''), 'public'), COALESCE(group_id, '')
 		FROM kb_vectors
-		WHERE embedding IS NOT NULL
+		WHERE %s
 		ORDER BY embedding <=> $1::vector
-		LIMIT $2
-	`, lit, topK)
+		LIMIT $%d
+	`, where, argN)
+	rows, err := s.pool.Query(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -126,7 +170,7 @@ func (s *Store) Search(ctx context.Context, vec []float32, topK int) ([]Hit, err
 		var h Hit
 		var tags []string
 		var score float64
-		if err := rows.Scan(&h.DocID, &h.Title, &h.Category, &h.Content, &tags, &score); err != nil {
+		if err := rows.Scan(&h.DocID, &h.Title, &h.Category, &h.Content, &tags, &score, &h.Visibility, &h.GroupID); err != nil {
 			continue
 		}
 		if score < 0.15 {
@@ -147,7 +191,8 @@ func (s *Store) Search(ctx context.Context, vec []float32, topK int) ([]Hit, err
 
 func (s *Store) ListEnabledDocs(ctx context.Context) ([]Doc, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, title, category, content, COALESCE(tags, '{}')
+		SELECT id, title, category, content, COALESCE(tags, '{}'),
+		       COALESCE(NULLIF(visibility,''), 'public'), COALESCE(group_id, '')
 		FROM knowledge_docs WHERE enabled=TRUE
 	`)
 	if err != nil {
@@ -158,7 +203,7 @@ func (s *Store) ListEnabledDocs(ctx context.Context) ([]Doc, error) {
 	for rows.Next() {
 		var d Doc
 		var tags []string
-		if err := rows.Scan(&d.ID, &d.Title, &d.Category, &d.Content, &tags); err != nil {
+		if err := rows.Scan(&d.ID, &d.Title, &d.Category, &d.Content, &tags, &d.Visibility, &d.GroupID); err != nil {
 			continue
 		}
 		if tags == nil {

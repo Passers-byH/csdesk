@@ -1,13 +1,23 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { api } from '../../lib/api'
-import type { KnowledgeDoc, RagHit } from '../../lib/types'
+import type { CSGroup, KnowledgeDoc, KnowledgeVisibility, RagHit } from '../../lib/types'
+import { useAuthStore } from '../../stores/auth'
 
+const auth = useAuthStore()
 const docs = ref<KnowledgeDoc[]>([])
+const groups = ref<CSGroup[]>([])
 const hits = ref<RagHit[]>([])
 const q = ref('')
 const saving = ref(false)
 const error = ref('')
+const scopeFilter = ref<'all' | 'public' | 'private'>('all')
+
+const isAdmin = computed(() => auth.user?.role === 'admin')
+const myGroupId = computed(
+  () => auth.user?.groupId || auth.user?.skill || 'general',
+)
+
 const form = ref({
   id: '',
   title: '',
@@ -15,6 +25,8 @@ const form = ref({
   content: '',
   tags: '',
   enabled: true,
+  visibility: 'private' as KnowledgeVisibility,
+  groupId: 'general',
 })
 
 const categories = [
@@ -25,8 +37,36 @@ const categories = [
   { id: 'account', label: '账号' },
 ]
 
+const filteredDocs = computed(() => {
+  let list = docs.value
+  if (scopeFilter.value === 'public') list = list.filter((d) => d.visibility !== 'private')
+  if (scopeFilter.value === 'private') list = list.filter((d) => d.visibility === 'private')
+  return list
+})
+
+const groupName = (id?: string) => {
+  if (!id) return ''
+  return groups.value.find((g) => g.id === id)?.name || id
+}
+
+function canEdit(doc: KnowledgeDoc) {
+  if (isAdmin.value) return true
+  return doc.visibility === 'private' && (doc.groupId || '') === myGroupId.value
+}
+
 async function load() {
-  docs.value = await api.kbList()
+  error.value = ''
+  try {
+    const [d, g] = await Promise.all([api.kbList(), api.csGroups()])
+    docs.value = d
+    groups.value = g
+    if (!isAdmin.value) {
+      form.value.visibility = 'private'
+      form.value.groupId = myGroupId.value
+    }
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : '加载失败'
+  }
 }
 
 function edit(doc: KnowledgeDoc) {
@@ -37,6 +77,8 @@ function edit(doc: KnowledgeDoc) {
     content: doc.content,
     tags: doc.tags.join(','),
     enabled: doc.enabled,
+    visibility: doc.visibility === 'private' ? 'private' : 'public',
+    groupId: doc.groupId || myGroupId.value,
   }
 }
 
@@ -48,6 +90,8 @@ function reset() {
     content: '',
     tags: '',
     enabled: true,
+    visibility: isAdmin.value ? 'public' : 'private',
+    groupId: myGroupId.value,
   }
 }
 
@@ -55,6 +99,8 @@ async function save() {
   error.value = ''
   saving.value = true
   try {
+    const visibility: KnowledgeVisibility = isAdmin.value ? form.value.visibility : 'private'
+    const groupId = visibility === 'private' ? (isAdmin.value ? form.value.groupId : myGroupId.value) : ''
     const payload = {
       id: form.value.id || undefined,
       title: form.value.title.trim(),
@@ -65,6 +111,8 @@ async function save() {
         .map((t) => t.trim())
         .filter(Boolean),
       enabled: form.value.enabled,
+      visibility,
+      groupId,
     }
     if (form.value.id) await api.kbUpdate(form.value.id, payload)
     else await api.kbCreate(payload)
@@ -77,9 +125,11 @@ async function save() {
   }
 }
 
-async function remove(id: string) {
-  await api.kbDelete(id)
-  if (form.value.id === id) reset()
+async function remove(doc: KnowledgeDoc) {
+  if (!canEdit(doc)) return
+  if (!confirm(`确认删除「${doc.title}」？`)) return
+  await api.kbDelete(doc.id)
+  if (form.value.id === doc.id) reset()
   await load()
 }
 
@@ -95,7 +145,10 @@ onMounted(load)
     <header class="head">
       <div>
         <h2>RAG 知识库</h2>
-        <p>关键词 + 向量混合检索；配置大模型密钥后可自动向量化并生成回答。</p>
+        <p>
+          公共知识库全员可用；私有知识库按客服组隔离，其他组接待时检索不到。
+          <template v-if="!isAdmin">你可维护本组（{{ groupName(myGroupId) }}）私有条目。</template>
+        </p>
       </div>
       <form class="search" @submit.prevent="search">
         <input v-model="q" class="field" placeholder="试检索：退款 / 发票 / 闪退" />
@@ -106,9 +159,27 @@ onMounted(load)
     <div v-if="hits.length" class="hits">
       <article v-for="h in hits" :key="h.doc.id">
         <strong>{{ h.doc.title }}</strong>
+        <span class="chip">{{ h.doc.visibility === 'private' ? '私有' : '公共' }}</span>
         <span class="chip">score {{ h.score.toFixed(2) }}</span>
         <p>{{ h.snippet }}</p>
       </article>
+    </div>
+
+    <div class="toolbar">
+      <button
+        v-for="f in [
+          ['all', '全部'],
+          ['public', '公共'],
+          ['private', '私有'],
+        ] as const"
+        :key="f[0]"
+        class="btn btn-ghost"
+        :class="{ on: scopeFilter === f[0] }"
+        type="button"
+        @click="scopeFilter = f[0]"
+      >
+        {{ f[1] }}
+      </button>
     </div>
 
     <div class="grid">
@@ -118,6 +189,23 @@ onMounted(load)
           <label>
             标题
             <input v-model="form.title" class="field" required />
+          </label>
+          <label>
+            可见范围
+            <select
+              v-model="form.visibility"
+              class="field"
+              :disabled="!isAdmin"
+            >
+              <option v-if="isAdmin" value="public">公共知识库</option>
+              <option value="private">私有知识库（按组隔离）</option>
+            </select>
+          </label>
+          <label v-if="form.visibility === 'private'">
+            归属客服组
+            <select v-model="form.groupId" class="field" :disabled="!isAdmin">
+              <option v-for="g in groups" :key="g.id" :value="g.id">{{ g.name }}</option>
+            </select>
           </label>
           <label>
             分类
@@ -148,21 +236,41 @@ onMounted(load)
       </section>
 
       <section class="panel list">
-        <h3>全部条目 {{ docs.length }}</h3>
-        <article v-for="d in docs" :key="d.id" class="doc">
+        <h3>可见条目 {{ filteredDocs.length }}</h3>
+        <article v-for="d in filteredDocs" :key="d.id" class="doc">
           <div class="row">
             <strong>{{ d.title }}</strong>
-            <span class="chip">{{ d.category }}</span>
+            <div class="chips">
+              <span class="chip" :class="{ priv: d.visibility === 'private' }">
+                {{ d.visibility === 'private' ? `私有·${groupName(d.groupId)}` : '公共' }}
+              </span>
+              <span class="chip">{{ d.category }}</span>
+            </div>
           </div>
           <p>{{ d.content }}</p>
           <div class="row">
             <span class="tags">{{ d.tags.join(' · ') }}</span>
             <div class="actions">
-              <button class="btn btn-ghost" type="button" @click="edit(d)">编辑</button>
-              <button class="btn btn-ghost" type="button" @click="remove(d.id)">删除</button>
+              <button
+                v-if="canEdit(d)"
+                class="btn btn-ghost"
+                type="button"
+                @click="edit(d)"
+              >
+                编辑
+              </button>
+              <button
+                v-if="canEdit(d)"
+                class="btn btn-ghost"
+                type="button"
+                @click="remove(d)"
+              >
+                删除
+              </button>
             </div>
           </div>
         </article>
+        <p v-if="!filteredDocs.length" class="empty">暂无可见知识条目</p>
       </section>
     </div>
   </div>
@@ -199,6 +307,17 @@ onMounted(load)
 
 .search .btn {
   white-space: nowrap;
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin-bottom: 0.85rem;
+}
+
+.toolbar .on {
+  background: rgba(11, 61, 74, 0.1);
 }
 
 .hits {
@@ -265,7 +384,7 @@ onMounted(load)
 }
 
 .list {
-  max-height: calc(100dvh - 180px);
+  max-height: calc(100dvh - 220px);
   overflow: auto;
 }
 
@@ -291,9 +410,24 @@ onMounted(load)
   overflow: hidden;
 }
 
+.chips {
+  display: flex;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+}
+
+.chip.priv {
+  background: rgba(11, 61, 74, 0.12);
+}
+
 .tags {
   color: var(--muted);
   font-size: 0.8rem;
+}
+
+.empty {
+  margin: 0;
+  color: var(--muted);
 }
 
 @media (max-width: 960px) {

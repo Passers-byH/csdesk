@@ -189,8 +189,11 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Query string `json:"query"`
-		TopK  int    `json:"top_k"`
+		Query      string `json:"query"`
+		TopK       int    `json:"top_k"`
+		PublicOnly bool   `json:"public_only"`
+		GroupID    string `json:"group_id"`
+		AllowAdmin bool   `json:"allow_admin"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeJSON(w, 400, map[string]string{"error": "invalid json"})
@@ -216,7 +219,11 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 502, map[string]string{"error": err.Error()})
 		return
 	}
-	hits, err := s.store.Search(ctx, vecs[0], topK)
+	hits, err := s.store.Search(ctx, vecs[0], topK, SearchFilter{
+		PublicOnly: body.PublicOnly,
+		GroupID:    body.GroupID,
+		AllowAdmin: body.AllowAdmin,
+	})
 	if err != nil {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return
