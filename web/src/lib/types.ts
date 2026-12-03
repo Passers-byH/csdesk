@@ -147,6 +147,7 @@ export interface ReindexResult {
 }
 
 export type LeadConvertResult = 'pending' | 'following' | 'signed' | 'lost' | 'ended'
+export type LeadSource = 'chat' | 'ads' | 'staff'
 
 export interface LeadUser {
   id: string
@@ -159,6 +160,7 @@ export interface LeadUser {
   clientIp?: string
   userLat?: number
   userLng?: number
+  source?: LeadSource | string
   stage?: Stage | string
   csId?: string
   csName?: string
@@ -173,6 +175,13 @@ export interface LeadUser {
   createdAt: number
   updatedAt: number
 }
+
+export const LEAD_SOURCE_OPTIONS: { value: LeadSource | 'all'; label: string }[] = [
+  { value: 'all', label: '全部来源' },
+  { value: 'ads', label: '广告页留资' },
+  { value: 'chat', label: '聊天留资' },
+  { value: 'staff', label: '坐席录入' },
+]
 
 export const LEAD_CONVERT_OPTIONS: { value: LeadConvertResult; label: string }[] = [
   { value: 'pending', label: '未转化' },

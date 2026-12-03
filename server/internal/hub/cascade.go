@@ -156,7 +156,8 @@ func (h *Hub) notifyAdminCS(env protocol.Envelope) {
 }
 
 // UpdateLead merges visitor lead fields into the session and upserts 留资用户.
-func (h *Hub) UpdateLead(sessionID string, lead store.Session) (*store.Session, error) {
+// source: ads（广告页）/ chat（聊天）/ staff（坐席）.
+func (h *Hub) UpdateLead(sessionID string, lead store.Session, source string) (*store.Session, error) {
 	sess, ok := h.Store.UpdateSession(sessionID, func(s *store.Session) {
 		if v := strings.TrimSpace(lead.LeadName); v != "" {
 			s.LeadName = v
@@ -182,7 +183,7 @@ func (h *Hub) UpdateLead(sessionID string, lead store.Session) (*store.Session, 
 		return nil, fmt.Errorf("会话不存在")
 	}
 	if h.Leads != nil {
-		if _, err := h.Leads.UpsertFromSession(*sess, h.Store.ListGroups()); err != nil {
+		if _, err := h.Leads.UpsertFromSession(*sess, h.Store.ListGroups(), source); err != nil {
 			return nil, fmt.Errorf("写入留资用户失败: %w", err)
 		}
 	}

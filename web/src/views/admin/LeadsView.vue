@@ -3,8 +3,8 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import DatePicker from '../../components/DatePicker.vue'
 import { api } from '../../lib/api'
-import type { CSGroup, LeadConvertResult, LeadPageSize, LeadUser } from '../../lib/types'
-import { LEAD_CONVERT_OPTIONS, LEAD_PAGE_SIZES } from '../../lib/types'
+import type { CSGroup, LeadConvertResult, LeadPageSize, LeadSource, LeadUser } from '../../lib/types'
+import { LEAD_CONVERT_OPTIONS, LEAD_PAGE_SIZES, LEAD_SOURCE_OPTIONS } from '../../lib/types'
 import { useAuthStore } from '../../stores/auth'
 
 const router = useRouter()
@@ -18,6 +18,7 @@ const notice = ref('')
 const query = ref('')
 const stageFilter = ref<'all' | string>('all')
 const convertFilter = ref<'all' | string>('all')
+const sourceFilter = ref<'all' | LeadSource | string>('all')
 const onlyComplete = ref(false)
 const groupFilter = ref('all')
 const createdFrom = ref('')
@@ -53,6 +54,11 @@ const confirmSummary = ref('')
 const convertLabel: Record<string, string> = Object.fromEntries(
   LEAD_CONVERT_OPTIONS.map((o) => [o.value, o.label]),
 )
+const sourceLabel: Record<string, string> = {
+  ads: '广告页',
+  chat: '聊天',
+  staff: '坐席',
+}
 
 const stageLabel: Record<string, string> = {
   agent: '助手中',
@@ -103,6 +109,7 @@ async function load() {
       pageSize: pageSize.value,
       stage: stageFilter.value,
       convertResult: convertFilter.value,
+      source: sourceFilter.value,
       q: query.value,
       groupId: auth.user?.role === 'admin' ? groupFilter.value : undefined,
       onlyComplete: onlyComplete.value,
@@ -338,7 +345,7 @@ onMounted(async () => {
       <div>
         <h2>留资用户管理</h2>
         <p>
-          留资按客服组隔离；转化结果需手动登记，变更须二次确认。
+          区分广告页留资与聊天留资；用户在对话中发送号码/姓名等会自动建档。转化结果需手动登记，变更须二次确认。
           <template v-if="auth.user?.role !== 'admin'">仅显示本分组留资。</template>
         </p>
       </div>
@@ -366,6 +373,11 @@ onMounted(async () => {
         <select v-model="convertFilter" class="field select" @change="resetAndLoad">
           <option value="all">全部转化</option>
           <option v-for="o in LEAD_CONVERT_OPTIONS" :key="o.value" :value="o.value">
+            {{ o.label }}
+          </option>
+        </select>
+        <select v-model="sourceFilter" class="field select" @change="resetAndLoad">
+          <option v-for="o in LEAD_SOURCE_OPTIONS" :key="o.value" :value="o.value">
             {{ o.label }}
           </option>
         </select>
@@ -440,6 +452,9 @@ onMounted(async () => {
                 <span class="chip convert" :class="s.convertResult || 'pending'">
                   {{ convertLabel[s.convertResult || 'pending'] || s.convertResult }}
                 </span>
+                <span class="chip source" :class="s.source || 'chat'">
+                  {{ sourceLabel[s.source || 'chat'] || s.source || '聊天' }}
+                </span>
                 <span v-if="s.stage" class="chip">{{ stageLabel[s.stage] || s.stage }}</span>
                 <span class="chip" :class="{ ok: completeness(s) === 3, warn: completeness(s) < 3 }">
                   留资 {{ completeness(s) }}/3
@@ -506,6 +521,10 @@ onMounted(async () => {
             <div class="kv"><span>姓名</span><strong>{{ editing.name || '—' }}</strong></div>
             <div class="kv"><span>手机号</span><strong>{{ editing.phone || '—' }}</strong></div>
             <div class="kv"><span>地址</span><strong>{{ editing.address || '—' }}</strong></div>
+            <div class="kv">
+              <span>留资来源</span>
+              <strong>{{ sourceLabel[editing.source || 'chat'] || editing.source || '聊天' }}</strong>
+            </div>
             <div class="kv"><span>所属客服组</span><strong>{{ editing.groupId || '—' }}</strong></div>
             <div class="kv"><span>IP</span><strong>{{ editing.clientIp || '—' }}</strong></div>
             <div class="kv">
@@ -798,6 +817,22 @@ onMounted(async () => {
 .chip.warn {
   color: #8a5a12;
   border-color: color-mix(in srgb, #8a5a12 35%, var(--line));
+}
+
+.chip.source.ads {
+  color: var(--amber-deep);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+.chip.source.chat {
+  color: var(--ink);
+  border-color: color-mix(in srgb, var(--ink) 25%, var(--line));
+}
+
+.chip.source.staff {
+  color: #1f6b3a;
+  border-color: color-mix(in srgb, #1f6b3a 35%, var(--line));
 }
 
 .chip.convert.pending {

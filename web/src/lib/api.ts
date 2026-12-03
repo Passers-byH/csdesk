@@ -13,6 +13,7 @@ import type {
   LeadPage,
   LeadPageSize,
   LeadConvertResult,
+  LeadSource,
   LLMSettings,
   LLMSettingsResponse,
   RagHit,
@@ -79,6 +80,7 @@ export const api = {
     pageSize?: LeadPageSize | number
     stage?: string
     convertResult?: string
+    source?: LeadSource | string
     q?: string
     groupId?: string
     onlyComplete?: boolean
@@ -96,6 +98,7 @@ export const api = {
     if (params?.convertResult && params.convertResult !== 'all') {
       qs.set('convertResult', params.convertResult)
     }
+    if (params?.source && params.source !== 'all') qs.set('source', params.source)
     if (params?.q?.trim()) qs.set('q', params.q.trim())
     if (params?.groupId && params.groupId !== 'all') qs.set('groupId', params.groupId)
     if (params?.onlyComplete) qs.set('onlyComplete', '1')
@@ -136,6 +139,7 @@ export const api = {
       address?: string
       userLat?: number
       userLng?: number
+      source?: LeadSource | string
     },
   ) =>
     req<Session>(`/api/sessions/${sessionId}/lead`, {
@@ -184,6 +188,7 @@ export const api = {
       userLat?: number
       userLng?: number
       userId?: string
+      source?: LeadSource | string
     },
   ) =>
     req<Session>(`/api/sessions/${sessionId}/lead`, {

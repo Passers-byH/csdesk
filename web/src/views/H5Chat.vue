@@ -24,6 +24,8 @@ const connecting = ref(false)
 const leadSaving = ref(false)
 const leadNotice = ref('')
 const showLeadCard = ref(true)
+/** ads = 广告页表单；chat = 聊天中卡片 / 自动识别 */
+const leadSource = ref<'ads' | 'chat'>('ads')
 
 let sock: ImSocket | null = null
 let userId = localStorage.getItem('csdesk_user_id') || ''
@@ -64,13 +66,22 @@ function upsertMessage(msg: ChatMessage) {
 
 function onEnvelope(env: Envelope) {
   if (env.type === 'session' && env.meta) {
-    session.value = env.meta.session as Session
-    messages.value = (env.meta.messages as ChatMessage[]) || []
-    if (session.value.phone) phone.value = session.value.phone
-    if (session.value.leadName) leadName.value = session.value.leadName
-    if (session.value.address) address.value = session.value.address
+    const next = env.meta.session as Session
+    session.value = next
+    if (Array.isArray(env.meta.messages)) {
+      messages.value = env.meta.messages as ChatMessage[]
+    }
+    if (next.phone) phone.value = next.phone
+    if (next.leadName) {
+      leadName.value = next.leadName
+      userName.value = next.leadName
+    }
+    if (next.address) address.value = next.address
     showLeadCard.value = !leadComplete.value
-    void syncLead()
+    // 首进会话时把广告页表单写入留资；后续自动识别只同步本地展示
+    if (Array.isArray(env.meta.messages) && leadSource.value === 'ads') {
+      void syncLead('ads')
+    }
     scrollBottom()
     return
   }
@@ -150,24 +161,36 @@ function requestGeo() {
   )
 }
 
-async function syncLead() {
+async function syncLead(sourceOverride?: 'ads' | 'chat') {
   if (!session.value) return
   const name = (leadName.value || userName.value).trim()
+  const phoneVal = phone.value.trim()
+  const addressVal = address.value.trim()
+  if (!name && !phoneVal && !addressVal) return
+  const source = sourceOverride || leadSource.value
   try {
     leadSaving.value = true
     const updated = await api.submitLead(session.value.id, {
       leadName: name,
-      phone: phone.value.trim(),
-      address: address.value.trim(),
+      phone: phoneVal,
+      address: addressVal,
       userLat: userLat.value || undefined,
       userLng: userLng.value || undefined,
       userId,
+      source,
     })
     session.value = updated
     localStorage.setItem('csdesk_lead_name', name)
-    localStorage.setItem('csdesk_phone', phone.value.trim())
-    localStorage.setItem('csdesk_address', address.value.trim())
-    leadNotice.value = leadComplete.value ? '留资已提交' : '已保存，请继续补全'
+    localStorage.setItem('csdesk_phone', phoneVal)
+    localStorage.setItem('csdesk_address', addressVal)
+    leadNotice.value =
+      source === 'ads'
+        ? leadComplete.value
+          ? '广告页留资已提交'
+          : '广告页留资已保存，可继续补全'
+        : leadComplete.value
+          ? '聊天留资已提交'
+          : '已保存，请继续补全'
     if (leadComplete.value) showLeadCard.value = false
   } catch (e) {
     leadNotice.value = e instanceof Error ? e.message : '留资提交失败'
@@ -176,10 +199,17 @@ async function syncLead() {
   }
 }
 
+function submitChatLead() {
+  leadSource.value = 'chat'
+  void syncLead('chat')
+}
+
 function startChat() {
   const name = (leadName.value || userName.value).trim() || '访客'
   userName.value = name
   leadName.value = leadName.value.trim() || name
+  // 进线前填写的表单视为广告页留资
+  leadSource.value = 'ads'
   localStorage.setItem('csdesk_user_name', name)
   localStorage.setItem('csdesk_lead_name', leadName.value)
   localStorage.setItem('csdesk_phone', phone.value.trim())
@@ -320,8 +350,8 @@ onUnmounted(() => sock?.close())
         </label>
         <div class="lead-actions">
           <button class="btn btn-ghost" type="button" @click="requestGeo">定位</button>
-          <button class="btn btn-primary" type="button" :disabled="leadSaving" @click="syncLead">
-            {{ leadSaving ? '提交中…' : '提交留资' }}
+          <button class="btn btn-primary" type="button" :disabled="leadSaving" @click="submitChatLead">
+            {{ leadSaving ? '提交中…' : '提交聊天留资' }}
           </button>
         </div>
         <p v-if="leadNotice || geoHint" class="geo-hint">{{ leadNotice || geoHint }}</p>

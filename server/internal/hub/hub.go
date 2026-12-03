@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/csdesk/im-server/internal/agent"
+	"github.com/csdesk/im-server/internal/leadparse"
 	"github.com/csdesk/im-server/internal/llm"
 	"github.com/csdesk/im-server/internal/protocol"
 	"github.com/csdesk/im-server/internal/rag"
@@ -514,6 +515,22 @@ func (h *Hub) handleChat(c *Client, env protocol.Envelope) {
 		log.Printf("AppendMessage: %v", err)
 	}
 
+	// Auto-create / enrich 留资用户 when the visitor types phone / name / address.
+	if c.Role == protocol.RoleUser {
+		if fields, ok := leadparse.Extract(env.Content); ok {
+			patch := store.Session{
+				LeadName: fields.Name,
+				Phone:    fields.Phone,
+				Address:  fields.Address,
+			}
+			if updated, err := h.UpdateLead(sess.ID, patch, store.LeadSourceChat); err == nil && updated != nil {
+				sess = updated
+			} else if err != nil {
+				log.Printf("auto lead from chat: %v", err)
+			}
+		}
+	}
+
 	out := protocol.Envelope{
 		ID: msg.ID, Type: protocol.TypeChat, SessionID: sess.ID,
 		From: msg.From, FromRole: msg.FromRole, FromName: msg.FromName,
@@ -529,6 +546,12 @@ func (h *Hub) handleChat(c *Client, env protocol.Envelope) {
 		ID: uuid.NewString(), Type: protocol.TypeAck, SessionID: sess.ID,
 		Content: "message", Meta: map[string]any{"message": msg, "session": sess}, Ts: now,
 	})
+	if c.Role == protocol.RoleUser && (sess.Phone != "" || sess.LeadName != "" || sess.Address != "") {
+		h.routeToUser(sess.UserID, protocol.Envelope{
+			ID: uuid.NewString(), Type: protocol.TypeSession, SessionID: sess.ID,
+			Meta: map[string]any{"session": sess}, Ts: now,
+		})
+	}
 
 	// AI triage only while in agent stage and message from user
 	if c.Role == protocol.RoleUser && sess.Stage == protocol.StageAgent {

@@ -180,7 +180,10 @@ export const useDeskStore = defineStore('desk', {
       userLng?: number
     }) {
       if (!this.activeId) return
-      const sess = await api.updateLeadAsStaff(this.activeId, body)
+      const sess = await api.updateLeadAsStaff(this.activeId, {
+        ...body,
+        source: 'staff',
+      })
       this.upsertSession(sess)
       return sess
     },

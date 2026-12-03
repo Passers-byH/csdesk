@@ -45,6 +45,27 @@ func NormalizeLeadConvert(v string) string {
 	}
 }
 
+// Lead source codes.
+const (
+	LeadSourceChat  = "chat"  // 聊天过程留资 / 消息自动识别
+	LeadSourceAds   = "ads"   // 广告页留资
+	LeadSourceStaff = "staff" // 坐席手工录入
+)
+
+// NormalizeLeadSource maps free-form source labels to a stable code.
+func NormalizeLeadSource(v string) string {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case LeadSourceAds, "ad", "landing", "广告", "广告页":
+		return LeadSourceAds
+	case LeadSourceStaff, "desk", "坐席", "人工录入":
+		return LeadSourceStaff
+	case LeadSourceChat, "聊天", "会话", "auto", "":
+		return LeadSourceChat
+	default:
+		return LeadSourceChat
+	}
+}
+
 // LeadUser is a durable CRM lead (留资用户), isolated by CS group.
 type LeadUser struct {
 	ID            string  `json:"id"`
@@ -57,6 +78,7 @@ type LeadUser struct {
 	ClientIP      string  `json:"clientIp,omitempty"`
 	UserLat       float64 `json:"userLat,omitempty"`
 	UserLng       float64 `json:"userLng,omitempty"`
+	Source        string  `json:"source"` // chat | ads | staff
 	Stage         string  `json:"stage,omitempty"`
 	CSID          string  `json:"csId,omitempty"`
 	CSName        string  `json:"csName,omitempty"`
@@ -97,7 +119,7 @@ func (l *LeadStore) ctx() (context.Context, context.CancelFunc) {
 
 const leadSelectCols = `
 	id, session_id, user_id, group_id, name, phone, address, client_ip,
-	user_lat, user_lng, stage, cs_id, cs_name,
+	user_lat, user_lng, COALESCE(source, 'chat'), stage, cs_id, cs_name,
 	COALESCE(convert_result, 'pending'), COALESCE(convert_note, ''),
 	COALESCE(signed_at, 0), COALESCE(ended_at, 0),
 	COALESCE(period_amount, 0), COALESCE(deposit, 0),
@@ -109,7 +131,7 @@ func scanLead(row interface{ Scan(dest ...any) error }) (*LeadUser, error) {
 	err := row.Scan(
 		&lead.ID, &lead.SessionID, &lead.UserID, &lead.GroupID,
 		&lead.Name, &lead.Phone, &lead.Address, &lead.ClientIP,
-		&lead.UserLat, &lead.UserLng, &lead.Stage, &lead.CSID, &lead.CSName,
+		&lead.UserLat, &lead.UserLng, &lead.Source, &lead.Stage, &lead.CSID, &lead.CSName,
 		&lead.ConvertResult, &lead.ConvertNote,
 		&lead.SignedAt, &lead.EndedAt, &lead.PeriodAmount, &lead.Deposit,
 		&lead.ConvertBy, &lead.ConvertAt,
@@ -118,6 +140,7 @@ func scanLead(row interface{ Scan(dest ...any) error }) (*LeadUser, error) {
 	if err != nil {
 		return nil, err
 	}
+	lead.Source = NormalizeLeadSource(lead.Source)
 	lead.GroupID = NormalizeGroupID(lead.GroupID)
 	if lead.ConvertResult = NormalizeLeadConvert(lead.ConvertResult); lead.ConvertResult == "" {
 		lead.ConvertResult = LeadConvertPending
@@ -142,8 +165,27 @@ func ResolveLeadGroup(sess Session, groups []CSGroup) string {
 	return NormalizeGroupID(sess.GroupID)
 }
 
+// mergeLeadSource keeps ads as the first-touch source; staff only fills empty.
+func mergeLeadSource(existing, incoming string) string {
+	cur := NormalizeLeadSource(existing)
+	next := NormalizeLeadSource(incoming)
+	if cur == LeadSourceAds {
+		return LeadSourceAds
+	}
+	if next == LeadSourceAds {
+		return LeadSourceAds
+	}
+	if cur == "" || cur == LeadSourceChat {
+		return next
+	}
+	if next == LeadSourceStaff && cur == LeadSourceChat {
+		return LeadSourceStaff
+	}
+	return cur
+}
+
 // UpsertFromSession writes/merges lead fields into lead_users, bound to a CS group.
-func (l *LeadStore) UpsertFromSession(sess Session, groups []CSGroup) (*LeadUser, error) {
+func (l *LeadStore) UpsertFromSession(sess Session, groups []CSGroup, source string) (*LeadUser, error) {
 	if strings.TrimSpace(sess.Phone) == "" &&
 		strings.TrimSpace(sess.LeadName) == "" &&
 		strings.TrimSpace(sess.Address) == "" &&
@@ -160,6 +202,7 @@ func (l *LeadStore) UpsertFromSession(sess Session, groups []CSGroup) (*LeadUser
 	}
 	now := time.Now().UnixMilli()
 	groupID := ResolveLeadGroup(sess, groups)
+	src := NormalizeLeadSource(source)
 
 	name := strings.TrimSpace(sess.LeadName)
 	if name == "" {
@@ -194,14 +237,15 @@ func (l *LeadStore) UpsertFromSession(sess Session, groups []CSGroup) (*LeadUser
 		existing.CSID = sess.CSID
 		existing.CSName = sess.CSName
 		existing.GroupID = NormalizeGroupID(groupID)
+		existing.Source = mergeLeadSource(existing.Source, src)
 		existing.UpdatedAt = now
 		_, err = l.pool.Exec(ctx, `
 			UPDATE lead_users SET
 				user_id=$2, group_id=$3, name=$4, phone=$5, address=$6, client_ip=$7,
-				user_lat=$8, user_lng=$9, stage=$10, cs_id=$11, cs_name=$12, updated_at=$13
+				user_lat=$8, user_lng=$9, source=$10, stage=$11, cs_id=$12, cs_name=$13, updated_at=$14
 			WHERE id=$1`,
 			existing.ID, existing.UserID, existing.GroupID, existing.Name, existing.Phone,
-			existing.Address, existing.ClientIP, existing.UserLat, existing.UserLng,
+			existing.Address, existing.ClientIP, existing.UserLat, existing.UserLng, existing.Source,
 			existing.Stage, existing.CSID, existing.CSName, existing.UpdatedAt,
 		)
 		if err != nil {
@@ -221,6 +265,7 @@ func (l *LeadStore) UpsertFromSession(sess Session, groups []CSGroup) (*LeadUser
 		ClientIP:  strings.TrimSpace(sess.ClientIP),
 		UserLat:   sess.UserLat,
 		UserLng:   sess.UserLng,
+		Source:    src,
 		Stage:     sess.Stage,
 		CSID:      sess.CSID,
 		CSName:    sess.CSName,
@@ -233,8 +278,8 @@ func (l *LeadStore) UpsertFromSession(sess Session, groups []CSGroup) (*LeadUser
 	_, err = l.pool.Exec(ctx, `
 		INSERT INTO lead_users (
 			id, session_id, user_id, group_id, name, phone, address, client_ip,
-			user_lat, user_lng, stage, cs_id, cs_name, created_at, updated_at
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+			user_lat, user_lng, source, stage, cs_id, cs_name, created_at, updated_at
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
 		ON CONFLICT (session_id) WHERE session_id <> '' DO UPDATE SET
 			user_id=EXCLUDED.user_id,
 			group_id=CASE
@@ -246,13 +291,18 @@ func (l *LeadStore) UpsertFromSession(sess Session, groups []CSGroup) (*LeadUser
 			client_ip=CASE WHEN EXCLUDED.client_ip <> '' THEN EXCLUDED.client_ip ELSE lead_users.client_ip END,
 			user_lat=CASE WHEN EXCLUDED.user_lat <> 0 OR EXCLUDED.user_lng <> 0 THEN EXCLUDED.user_lat ELSE lead_users.user_lat END,
 			user_lng=CASE WHEN EXCLUDED.user_lat <> 0 OR EXCLUDED.user_lng <> 0 THEN EXCLUDED.user_lng ELSE lead_users.user_lng END,
+			source=CASE
+				WHEN lead_users.source = 'ads' THEN lead_users.source
+				WHEN EXCLUDED.source = 'ads' THEN EXCLUDED.source
+				WHEN lead_users.source = '' OR lead_users.source = 'chat' THEN EXCLUDED.source
+				ELSE lead_users.source END,
 			stage=EXCLUDED.stage,
 			cs_id=EXCLUDED.cs_id,
 			cs_name=EXCLUDED.cs_name,
 			updated_at=EXCLUDED.updated_at
 		`,
 		lead.ID, lead.SessionID, lead.UserID, lead.GroupID, lead.Name, lead.Phone, lead.Address,
-		lead.ClientIP, lead.UserLat, lead.UserLng, lead.Stage, lead.CSID, lead.CSName,
+		lead.ClientIP, lead.UserLat, lead.UserLng, lead.Source, lead.Stage, lead.CSID, lead.CSName,
 		lead.CreatedAt, lead.UpdatedAt,
 	)
 	if err != nil {
@@ -339,6 +389,7 @@ type LeadListQuery struct {
 	FilterGroup   string // optional admin filter
 	Stage         string
 	ConvertResult string
+	Source        string // chat | ads | staff | all/empty
 	Q             string
 	OnlyComplete  bool
 	// Date filters as yyyy-MM-dd (inclusive day range). Zero/empty = no bound.
@@ -428,6 +479,11 @@ func (l *LeadStore) ListPage(q LeadListQuery) (*LeadPage, error) {
 	if cr := NormalizeLeadConvert(q.ConvertResult); cr != "" && strings.TrimSpace(q.ConvertResult) != "" && strings.TrimSpace(q.ConvertResult) != "all" {
 		where = append(where, fmt.Sprintf("convert_result=$%d", argN))
 		args = append(args, cr)
+		argN++
+	}
+	if src := strings.TrimSpace(q.Source); src != "" && src != "all" {
+		where = append(where, fmt.Sprintf("source=$%d", argN))
+		args = append(args, NormalizeLeadSource(src))
 		argN++
 	}
 	if q.OnlyComplete {

@@ -177,6 +177,7 @@ func (s *Server) handleLeads(w http.ResponseWriter, r *http.Request) {
 	query := store.LeadListQuery{
 		Stage:         q.Get("stage"),
 		ConvertResult: q.Get("convertResult"),
+		Source:        q.Get("source"),
 		Q:             q.Get("q"),
 		OnlyComplete:  q.Get("onlyComplete") == "1" || strings.EqualFold(q.Get("onlyComplete"), "true"),
 		FilterGroup:   q.Get("groupId"),
@@ -448,6 +449,7 @@ func (s *Server) handleSessionSub(w http.ResponseWriter, r *http.Request) {
 			UserLat  float64 `json:"userLat"`
 			UserLng  float64 `json:"userLng"`
 			UserID   string  `json:"userId"`
+			Source   string  `json:"source"` // ads | chat | staff
 		}
 		if err := readJSON(r, &body); err != nil {
 			writeJSON(w, 400, map[string]string{"error": "invalid json"})
@@ -458,16 +460,24 @@ func (s *Server) handleSessionSub(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 404, map[string]string{"error": "not found"})
 			return
 		}
+		source := store.LeadSourceChat
 		if claims, err := s.claimsFromRequest(r); err == nil {
 			if claims.Role == "admin" || claims.Role == "cs" {
-				// staff ok
+				source = store.LeadSourceStaff
+				if v := strings.TrimSpace(body.Source); v != "" {
+					source = store.NormalizeLeadSource(v)
+				}
 			} else if claims.UserID != "" && claims.UserID != sess.UserID {
 				writeJSON(w, 403, map[string]string{"error": "forbidden"})
 				return
+			} else {
+				source = store.NormalizeLeadSource(body.Source)
 			}
 		} else if body.UserID == "" || body.UserID != sess.UserID {
 			writeJSON(w, 401, map[string]string{"error": "unauthorized"})
 			return
+		} else {
+			source = store.NormalizeLeadSource(body.Source)
 		}
 		ip := requestIP(r)
 		out, err := s.Hub.UpdateLead(id, store.Session{
@@ -477,7 +487,7 @@ func (s *Server) handleSessionSub(w http.ResponseWriter, r *http.Request) {
 			UserLat:  body.UserLat,
 			UserLng:  body.UserLng,
 			ClientIP: ip,
-		})
+		}, source)
 		if err != nil {
 			writeJSON(w, 400, map[string]string{"error": err.Error()})
 			return
