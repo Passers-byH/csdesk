@@ -33,13 +33,17 @@ func main() {
 	log.Printf("connected to PostgreSQL")
 
 	st := store.NewPGStore(pool)
+	users := store.NewUserStore(pool)
+	if err := store.SeedUsers(users, st); err != nil {
+		log.Fatalf("seed users: %v", err)
+	}
 	if err := st.SeedCS(); err != nil {
 		log.Fatalf("seed cs agents: %v", err)
 	}
 	engine := rag.NewEngine(pool)
 	h := hub.New(st, engine)
 
-	apiSrv := &api.Server{Hub: h, Store: st, RAG: engine, WebDir: *webDir}
+	apiSrv := &api.Server{Hub: h, Store: st, Users: users, RAG: engine, WebDir: *webDir}
 	go func() {
 		log.Printf("HTTP API listening on %s", *httpAddr)
 		if err := http.ListenAndServe(*httpAddr, apiSrv.Handler()); err != nil {

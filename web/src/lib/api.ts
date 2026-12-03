@@ -1,14 +1,38 @@
 import { config } from './config'
-import type { CSAgent, KnowledgeDoc, RagHit, Session, ChatMessage } from './types'
+import type {
+  AppUser,
+  AuthResponse,
+  CSAgent,
+  KnowledgeDoc,
+  RagHit,
+  Session,
+  ChatMessage,
+} from './types'
+
+function authHeader(): HeadersInit {
+  const token = localStorage.getItem('csdesk_token') || ''
+  return token ? { Authorization: `Bearer ${token}` } : {}
+}
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${config.apiBase()}${path}`, {
-    headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
+    headers: {
+      'Content-Type': 'application/json',
+      ...authHeader(),
+      ...(init?.headers || {}),
+    },
     ...init,
   })
   if (!res.ok) {
-    const text = await res.text()
-    throw new Error(text || res.statusText)
+    let message = res.statusText
+    try {
+      const data = await res.json()
+      if (data?.error) message = data.error
+    } catch {
+      const text = await res.text().catch(() => '')
+      if (text) message = text
+    }
+    throw new Error(message || res.statusText)
   }
   return res.json() as Promise<T>
 }
@@ -16,6 +40,28 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
 export const api = {
   health: () => req<{ ok: boolean; engine: string }>('/api/health'),
   stats: () => req<Record<string, number>>('/api/stats'),
+  login: (username: string, password: string) =>
+    req<AuthResponse>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ username, password }),
+    }),
+  register: (payload: {
+    username: string
+    password: string
+    displayName?: string
+    phone?: string
+  }) =>
+    req<AuthResponse>('/api/auth/register', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  me: () => req<AppUser>('/api/auth/me'),
+  users: () => req<AppUser[]>('/api/users'),
+  createUser: (payload: Partial<AppUser> & { password: string; username: string }) =>
+    req<AppUser>('/api/users', { method: 'POST', body: JSON.stringify(payload) }),
+  updateUser: (id: string, payload: Partial<AppUser> & { password?: string }) =>
+    req<AppUser>(`/api/users/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),
+  deleteUser: (id: string) => req<{ ok: boolean }>(`/api/users/${id}`, { method: 'DELETE' }),
   sessions: () => req<Session[]>('/api/sessions'),
   session: (id: string) => req<{ session: Session; messages: ChatMessage[] }>(`/api/sessions/${id}`),
   assign: (sessionId: string, csId: string) =>

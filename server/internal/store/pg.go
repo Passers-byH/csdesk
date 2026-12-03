@@ -38,9 +38,27 @@ func (s *PGStore) ResetRuntimeState() error {
 	return err
 }
 
-func (s *PGStore) SeedCS() error {
+func (s *PGStore) UpsertCSAgent(a CSAgent) error {
 	ctx, cancel := s.ctx()
 	defer cancel()
+	if a.MaxLoad <= 0 {
+		a.MaxLoad = 5
+	}
+	if a.LastSeen == 0 {
+		a.LastSeen = time.Now().UnixMilli()
+	}
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO cs_agents (id, name, skill, online, load_count, max_load, last_seen)
+		VALUES ($1,$2,$3,FALSE,0,$4,$5)
+		ON CONFLICT (id) DO UPDATE SET
+			name=EXCLUDED.name,
+			skill=EXCLUDED.skill,
+			max_load=EXCLUDED.max_load
+	`, a.ID, a.Name, a.Skill, a.MaxLoad, a.LastSeen)
+	return err
+}
+
+func (s *PGStore) SeedCS() error {
 	now := time.Now().UnixMilli()
 	defaults := []CSAgent{
 		{ID: "cs-billing-01", Name: "小陈·账单", Skill: "billing", MaxLoad: 5, LastSeen: now},
@@ -49,15 +67,7 @@ func (s *PGStore) SeedCS() error {
 		{ID: "cs-general-01", Name: "小王·综合", Skill: "general", MaxLoad: 8, LastSeen: now},
 	}
 	for _, a := range defaults {
-		_, err := s.pool.Exec(ctx, `
-			INSERT INTO cs_agents (id, name, skill, online, load_count, max_load, last_seen)
-			VALUES ($1,$2,$3,FALSE,0,$4,$5)
-			ON CONFLICT (id) DO UPDATE SET
-				name=EXCLUDED.name,
-				skill=EXCLUDED.skill,
-				max_load=EXCLUDED.max_load
-		`, a.ID, a.Name, a.Skill, a.MaxLoad, a.LastSeen)
-		if err != nil {
+		if err := s.UpsertCSAgent(a); err != nil {
 			return err
 		}
 	}

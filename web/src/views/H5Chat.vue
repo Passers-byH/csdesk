@@ -1,10 +1,16 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { config } from '../lib/config'
 import { ImSocket } from '../lib/ws'
 import type { ChatMessage, Envelope, Session } from '../lib/types'
+import { useAuthStore } from '../stores/auth'
 
-const userName = ref(localStorage.getItem('csdesk_user_name') || '')
+const auth = useAuthStore()
+const router = useRouter()
+const userName = ref(
+  auth.user?.displayName || localStorage.getItem('csdesk_user_name') || '',
+)
 const started = ref(false)
 const draft = ref('')
 const session = ref<Session | null>(null)
@@ -16,7 +22,7 @@ const listEl = ref<HTMLElement | null>(null)
 const connecting = ref(false)
 
 let sock: ImSocket | null = null
-let userId = localStorage.getItem('csdesk_user_id') || ''
+let userId = auth.user?.id || localStorage.getItem('csdesk_user_id') || ''
 
 const stageLabel = computed(() => {
   switch (session.value?.stage) {
@@ -85,11 +91,17 @@ function onEnvelope(env: Envelope) {
 }
 
 function startChat() {
+  if (auth.user) {
+    userId = auth.user.id
+    userName.value = auth.user.displayName || auth.user.username
+  }
   const name = userName.value.trim() || '访客'
   userName.value = name
   localStorage.setItem('csdesk_user_name', name)
   if (!userId) {
     userId = crypto.randomUUID()
+    localStorage.setItem('csdesk_user_id', userId)
+  } else {
     localStorage.setItem('csdesk_user_id', userId)
   }
   connecting.value = true
@@ -106,6 +118,20 @@ function startChat() {
       sock?.send({ type: 'join' })
     }
   }, 200)
+}
+
+function goLogin() {
+  router.push('/login')
+}
+
+function goRegister() {
+  router.push('/register')
+}
+
+function logout() {
+  auth.logout()
+  userId = ''
+  userName.value = ''
 }
 
 function send() {
@@ -150,7 +176,18 @@ onUnmounted(() => sock?.close())
           <p>{{ started ? stageLabel : '在线客服 · 先问助手，再接人工' }}</p>
         </div>
       </div>
-      <span v-if="started" class="dot" :class="{ on: connected }" />
+      <div class="top-actions">
+        <template v-if="auth.isLoggedIn">
+          <span class="who">{{ auth.user?.displayName }}</span>
+          <button v-if="auth.isCS" class="btn btn-ghost mini" type="button" @click="router.push('/admin')">后台</button>
+          <button class="btn btn-ghost mini" type="button" @click="logout">退出</button>
+        </template>
+        <template v-else>
+          <button class="btn btn-ghost mini" type="button" @click="goLogin">登录</button>
+          <button class="btn btn-accent mini" type="button" @click="goRegister">注册</button>
+        </template>
+        <span v-if="started" class="dot" :class="{ on: connected }" />
+      </div>
     </header>
 
     <section v-if="!started" class="landing">
@@ -164,7 +201,13 @@ onUnmounted(() => sock?.close())
       <form class="start-form" @submit.prevent="startChat">
         <label>
           怎么称呼您
-          <input v-model="userName" class="field" maxlength="20" placeholder="例如：阿江" />
+          <input
+            v-model="userName"
+            class="field"
+            maxlength="20"
+            placeholder="例如：阿江"
+            :disabled="Boolean(auth.user)"
+          />
         </label>
         <button class="btn btn-accent start-btn" type="submit">开始咨询</button>
       </form>
@@ -229,7 +272,26 @@ onUnmounted(() => sock?.close())
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 0.75rem;
   animation: rise-in 0.45s ease both;
+}
+
+.top-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.who {
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.mini {
+  padding: 0.4rem 0.7rem;
+  font-size: 0.8rem;
 }
 
 .brand-wrap {

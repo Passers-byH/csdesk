@@ -17,6 +17,7 @@ import (
 type Server struct {
 	Hub    *hub.Hub
 	Store  store.Store
+	Users  *store.UserStore
 	RAG    *rag.Engine
 	WebDir string
 }
@@ -24,6 +25,11 @@ type Server struct {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/health", s.handleHealth)
+	mux.HandleFunc("/api/auth/register", s.handleRegister)
+	mux.HandleFunc("/api/auth/login", s.handleLogin)
+	mux.HandleFunc("/api/auth/me", s.handleMe)
+	mux.HandleFunc("/api/users", s.handleUsers)
+	mux.HandleFunc("/api/users/", s.handleUserItem)
 	mux.HandleFunc("/api/sessions", s.handleSessions)
 	mux.HandleFunc("/api/sessions/", s.handleSessionSub)
 	mux.HandleFunc("/api/cs", s.handleCS)

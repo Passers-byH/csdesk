@@ -74,4 +74,5 @@ type Store interface {
 	IncCSLoad(id string, delta int) error
 	UpdateSession(id string, fn func(*Session)) (*Session, bool)
 	ResetRuntimeState() error
+	UpsertCSAgent(a CSAgent) error
 }

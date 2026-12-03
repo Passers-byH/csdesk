@@ -3,50 +3,70 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { config } from '../../lib/config'
 import { ImSocket } from '../../lib/ws'
+import { useAuthStore } from '../../stores/auth'
 import { useDeskStore } from '../../stores/desk'
 
 const route = useRoute()
 const router = useRouter()
+const auth = useAuthStore()
 const desk = useDeskStore()
 
-const csOptions = [
-  { id: 'cs-billing-01', name: '小陈·账单', skill: 'billing' },
-  { id: 'cs-product-01', name: '小周·产品', skill: 'product' },
-  { id: 'cs-tech-01', name: '小李·技术', skill: 'technical' },
-  { id: 'cs-general-01', name: '小王·综合', skill: 'general' },
-]
-const selected = ref(localStorage.getItem('csdesk_cs_id') || csOptions[0].id)
 const online = ref(false)
 const navError = ref('')
 let sock: ImSocket | null = null
 let pollTimer = 0
 
-const current = computed(() => csOptions.find((c) => c.id === selected.value) || csOptions[0])
 const isDesk = computed(() => route.name === 'desk' || route.path.startsWith('/admin/desk'))
+const displayName = computed(() => auth.user?.displayName || auth.user?.username || '未登录')
+const roleText = computed(() => {
+  switch (auth.user?.role) {
+    case 'admin':
+      return '管理员'
+    case 'cs':
+      return `客服 · ${auth.user.skill || 'general'}`
+    default:
+      return auth.user?.role || ''
+  }
+})
 
-const nav = computed(() => [
-  {
-    to: '/admin/overview',
-    name: 'overview',
-    label: '总览',
-    desc: '运营数据',
-    badge: null as number | null,
-  },
-  {
-    to: '/admin/desk',
-    name: 'desk',
-    label: '接待台',
-    desc: '会话接待',
-    badge: desk.queuedCount + desk.unreadTotal || null,
-  },
-  {
-    to: '/admin/kb',
-    name: 'kb',
-    label: '知识库',
-    desc: 'RAG 条目',
-    badge: null as number | null,
-  },
-])
+const nav = computed(() => {
+  const items = [
+    {
+      to: '/admin/overview',
+      name: 'overview',
+      label: '总览',
+      desc: '运营数据',
+      badge: null as number | null,
+      roles: ['cs', 'admin'],
+    },
+    {
+      to: '/admin/desk',
+      name: 'desk',
+      label: '接待台',
+      desc: '会话接待',
+      badge: desk.queuedCount + desk.unreadTotal || null,
+      roles: ['cs', 'admin'],
+    },
+    {
+      to: '/admin/kb',
+      name: 'kb',
+      label: '知识库',
+      desc: 'RAG 条目',
+      badge: null as number | null,
+      roles: ['cs', 'admin'],
+    },
+    {
+      to: '/admin/users',
+      name: 'users',
+      label: '用户管理',
+      desc: '账号权限',
+      badge: null as number | null,
+      roles: ['admin'],
+    },
+  ]
+  const role = auth.user?.role || ''
+  return items.filter((item) => item.roles.includes(role))
+})
 
 function isActive(item: { to: string; name: string }) {
   return route.name === item.name || route.path === item.to || route.path.startsWith(item.to + '/')
@@ -59,16 +79,26 @@ async function go(to: string) {
     await router.push(to)
   } catch (e) {
     navError.value = e instanceof Error ? e.message : '菜单跳转失败'
-    // hard fallback if SPA navigation is blocked
     window.location.assign(to)
   }
 }
 
+function logout() {
+  sock?.close()
+  auth.logout()
+  router.push('/login')
+}
+
 function connect() {
   sock?.close()
-  const cs = current.value
-  desk.setCurrentCs(cs.id)
-  const url = `${config.wsUrl()}?role=cs&csId=${encodeURIComponent(cs.id)}&userId=${encodeURIComponent(cs.id)}&userName=${encodeURIComponent(cs.name)}`
+  if (!auth.user || (auth.user.role !== 'cs' && auth.user.role !== 'admin')) return
+
+  // Admin can sit as general CS using their own id; dedicated CS use account id.
+  const csId = auth.user.id
+  const csName = auth.user.displayName || auth.user.username
+  desk.setCurrentCs(csId)
+
+  const url = `${config.wsUrl()}?role=cs&csId=${encodeURIComponent(csId)}&userId=${encodeURIComponent(csId)}&userName=${encodeURIComponent(csName)}`
   sock = new ImSocket(url)
   desk.bindSocket(sock)
   sock.connect()
@@ -83,7 +113,10 @@ function connect() {
   }, 200)
 }
 
-watch(selected, () => connect())
+watch(
+  () => auth.user?.id,
+  () => connect(),
+)
 
 onMounted(() => {
   connect()
@@ -130,19 +163,16 @@ onUnmounted(() => {
       <p v-if="navError" class="nav-error">{{ navError }}</p>
 
       <div class="identity">
-        <label>
-          接入身份
-          <select v-model="selected" class="field">
-            <option v-for="c in csOptions" :key="c.id" :value="c.id">
-              {{ c.name }}
-            </option>
-          </select>
-        </label>
+        <div class="who">
+          <strong>{{ displayName }}</strong>
+          <span>{{ roleText }}</span>
+        </div>
         <p class="status">
           <span class="dot" :class="{ on: online }" />
           {{ online ? '已上线 · 即时通道已连接' : '连接中…' }}
         </p>
         <button class="linkish" type="button" @click="go('/')">打开用户 H5</button>
+        <button class="linkish danger" type="button" @click="logout">退出登录</button>
       </div>
     </aside>
 
@@ -253,10 +283,6 @@ onUnmounted(() => {
   font-size: 0.75rem;
 }
 
-.nav-item.active .nav-text small {
-  color: var(--ink-soft);
-}
-
 .badge {
   min-width: 1.4rem;
   height: 1.4rem;
@@ -281,14 +307,23 @@ onUnmounted(() => {
 .identity {
   margin-top: auto;
   display: grid;
-  gap: 0.65rem;
+  gap: 0.55rem;
   padding: 0.35rem;
 }
 
-.identity label {
+.who {
   display: grid;
-  gap: 0.35rem;
-  font-size: 0.85rem;
+  gap: 0.15rem;
+}
+
+.who strong {
+  color: var(--ink);
+}
+
+.who span,
+.status {
+  color: var(--muted);
+  font-size: 0.82rem;
 }
 
 .status {
@@ -296,8 +331,6 @@ onUnmounted(() => {
   align-items: center;
   gap: 0.45rem;
   margin: 0;
-  color: var(--muted);
-  font-size: 0.82rem;
 }
 
 .dot {
@@ -322,6 +355,10 @@ onUnmounted(() => {
   font-size: 0.85rem;
   color: var(--amber-deep);
   cursor: pointer;
+}
+
+.linkish.danger {
+  color: var(--danger);
 }
 
 .linkish:hover {
@@ -350,21 +387,10 @@ onUnmounted(() => {
     border-bottom: 1px solid var(--line);
   }
   .menu {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-  .nav-item {
-    padding: 0.7rem 0.55rem;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .nav-text small {
     display: none;
-  }
-  .identity {
-    display: grid;
-    grid-template-columns: 1fr auto;
-    align-items: end;
-  }
-  .linkish {
-    grid-column: 1 / -1;
   }
 }
 </style>

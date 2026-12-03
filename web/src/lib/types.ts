@@ -1,5 +1,6 @@
-export type Role = 'user' | 'agent' | 'cs' | 'system'
+export type Role = 'user' | 'agent' | 'cs' | 'system' | 'admin'
 export type Stage = 'agent' | 'queued' | 'human' | 'closed'
+export type AccountRole = 'user' | 'cs' | 'admin'
 
 export interface Envelope {
   id: string
@@ -65,4 +66,21 @@ export interface RagHit {
   doc: KnowledgeDoc
   score: number
   snippet: string
+}
+
+export interface AppUser {
+  id: string
+  username: string
+  displayName: string
+  role: AccountRole
+  skill: string
+  phone: string
+  enabled: boolean
+  createdAt: number
+  updatedAt: number
+}
+
+export interface AuthResponse {
+  token: string
+  user: AppUser
 }

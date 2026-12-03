@@ -1,4 +1,5 @@
 import { createRouter, createWebHistory } from 'vue-router'
+import { useAuthStore } from '../stores/auth'
 
 const router = createRouter({
   history: createWebHistory(),
@@ -7,29 +8,49 @@ const router = createRouter({
       path: '/',
       name: 'h5',
       component: () => import('../views/H5Chat.vue'),
+      meta: { title: '在线咨询' },
+    },
+    {
+      path: '/login',
+      name: 'login',
+      component: () => import('../views/LoginView.vue'),
+      meta: { title: '登录', guest: true },
+    },
+    {
+      path: '/register',
+      name: 'register',
+      component: () => import('../views/RegisterView.vue'),
+      meta: { title: '注册', guest: true },
     },
     {
       path: '/admin',
       component: () => import('../views/admin/AdminLayout.vue'),
+      meta: { requiresAuth: true, roles: ['cs', 'admin'] },
       children: [
         { path: '', redirect: { name: 'desk' } },
         {
           path: 'desk',
           name: 'desk',
           component: () => import('../views/admin/DeskView.vue'),
-          meta: { title: '接待台' },
+          meta: { title: '接待台', requiresAuth: true, roles: ['cs', 'admin'] },
         },
         {
           path: 'kb',
           name: 'kb',
           component: () => import('../views/admin/KnowledgeView.vue'),
-          meta: { title: '知识库' },
+          meta: { title: '知识库', requiresAuth: true, roles: ['cs', 'admin'] },
         },
         {
           path: 'overview',
           name: 'overview',
           component: () => import('../views/admin/OverviewView.vue'),
-          meta: { title: '总览' },
+          meta: { title: '总览', requiresAuth: true, roles: ['cs', 'admin'] },
+        },
+        {
+          path: 'users',
+          name: 'users',
+          component: () => import('../views/admin/UsersView.vue'),
+          meta: { title: '用户管理', requiresAuth: true, roles: ['admin'] },
         },
       ],
     },
@@ -41,6 +62,26 @@ const router = createRouter({
   scrollBehavior() {
     return { top: 0 }
   },
+})
+
+router.beforeEach(async (to) => {
+  const auth = useAuthStore()
+  if (!auth.booted) await auth.boot()
+
+  const roles = (to.meta.roles as string[] | undefined) || []
+  const requiresAuth = Boolean(to.meta.requiresAuth) || roles.length > 0
+
+  if (requiresAuth && !auth.isLoggedIn) {
+    return { name: 'login', query: { redirect: to.fullPath } }
+  }
+  if (requiresAuth && roles.length && auth.user && !roles.includes(auth.user.role)) {
+    return { name: 'h5' }
+  }
+  if (to.meta.guest && auth.isLoggedIn) {
+    if (auth.isCS) return { name: 'desk' }
+    return { name: 'h5' }
+  }
+  return true
 })
 
 router.afterEach((to) => {
