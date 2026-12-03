@@ -16,7 +16,7 @@ import (
 
 type Server struct {
 	Hub    *hub.Hub
-	Store  *store.MemoryStore
+	Store  store.Store
 	RAG    *rag.Engine
 	WebDir string
 }

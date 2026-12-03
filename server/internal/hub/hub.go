@@ -35,12 +35,12 @@ type Hub struct {
 	byUser  map[string]string  // userID -> connID
 	byCS    map[string]string  // csID -> connID
 
-	Store *store.MemoryStore
+	Store store.Store
 	RAG   *rag.Engine
 	Bot   *agent.Bot
 }
 
-func New(st *store.MemoryStore, engine *rag.Engine) *Hub {
+func New(st store.Store, engine *rag.Engine) *Hub {
 	return &Hub{
 		clients: make(map[string]*Client),
 		byUser:  make(map[string]string),
@@ -185,14 +185,18 @@ func (h *Hub) handleJoin(c *Client, env protocol.Envelope) {
 				UpdatedAt: now,
 				Tags:      []string{},
 			}
-			h.Store.UpsertSession(sess)
+			if err := h.Store.UpsertSession(sess); err != nil {
+				log.Printf("UpsertSession: %v", err)
+			}
 			welcome := store.ChatMessage{
 				ID: uuid.NewString(), SessionID: sess.ID,
 				From: "agent-bot", FromRole: protocol.RoleAgent, FromName: "智能助手",
 				Content: "您好，我是智能客服助手。可先描述您的问题，我会查阅知识库作答；需要人工时回复「转人工」即可。",
 				Ts: now, Source: "system",
 			}
-			h.Store.AppendMessage(welcome)
+			if err := h.Store.AppendMessage(welcome); err != nil {
+				log.Printf("AppendMessage: %v", err)
+			}
 		}
 		h.mu.Lock()
 		if c.Sessions == nil {
@@ -257,7 +261,9 @@ func (h *Hub) handleChat(c *Client, env protocol.Envelope) {
 		msg.FromRole = protocol.RoleCS
 		msg.FromName = c.UserName
 	}
-	h.Store.AppendMessage(msg)
+	if err := h.Store.AppendMessage(msg); err != nil {
+		log.Printf("AppendMessage: %v", err)
+	}
 
 	out := protocol.Envelope{
 		ID: msg.ID, Type: protocol.TypeChat, SessionID: sess.ID,
@@ -289,7 +295,9 @@ func (h *Hub) replyAsAgent(sess *store.Session, userText string) {
 		From: "agent-bot", FromRole: protocol.RoleAgent, FromName: "智能助手",
 		Content: reply.Content, Ts: now, Source: reply.Source,
 	}
-	h.Store.AppendMessage(msg)
+	if err := h.Store.AppendMessage(msg); err != nil {
+		log.Printf("AppendMessage: %v", err)
+	}
 
 	meta := map[string]any{
 		"suggestCS":  reply.SuggestCS,
@@ -353,7 +361,9 @@ func (h *Hub) escalateSession(sessionID, skill, note string) {
 	if sess.Stage != protocol.StageQueued {
 		return
 	}
-	h.Store.Enqueue(sessionID)
+	if err := h.Store.Enqueue(sessionID); err != nil {
+		log.Printf("Enqueue: %v", err)
+	}
 
 	sys := store.ChatMessage{
 		ID: uuid.NewString(), SessionID: sessionID,
@@ -361,7 +371,9 @@ func (h *Hub) escalateSession(sessionID, skill, note string) {
 		Content: "已进入人工队列，正在为您分配客服…",
 		Ts: time.Now().UnixMilli(), Source: "system",
 	}
-	h.Store.AppendMessage(sys)
+	if err := h.Store.AppendMessage(sys); err != nil {
+		log.Printf("AppendMessage: %v", err)
+	}
 	h.sendToUser(sess.UserID, protocol.Envelope{
 		ID: sys.ID, Type: protocol.TypeSystem, SessionID: sessionID,
 		FromRole: protocol.RoleSystem, Content: sys.Content, Ts: sys.Ts,
@@ -417,8 +429,12 @@ func (h *Hub) assignToCS(sessionID, csID string) {
 	if !ok {
 		return
 	}
-	h.Store.RemoveFromQueue(sessionID)
-	h.Store.IncCSLoad(csID, 1)
+	if err := h.Store.RemoveFromQueue(sessionID); err != nil {
+		log.Printf("RemoveFromQueue: %v", err)
+	}
+	if err := h.Store.IncCSLoad(csID, 1); err != nil {
+		log.Printf("IncCSLoad: %v", err)
+	}
 
 	sys := store.ChatMessage{
 		ID: uuid.NewString(), SessionID: sessionID,
@@ -426,7 +442,9 @@ func (h *Hub) assignToCS(sessionID, csID string) {
 		Content: "已为您接入客服「" + cs.Name + "」，请描述具体需求。",
 		Ts: time.Now().UnixMilli(), Source: "system",
 	}
-	h.Store.AppendMessage(sys)
+	if err := h.Store.AppendMessage(sys); err != nil {
+		log.Printf("AppendMessage: %v", err)
+	}
 
 	payload := protocol.Envelope{
 		ID: uuid.NewString(), Type: protocol.TypeAssign, SessionID: sessionID,
@@ -495,7 +513,9 @@ func (h *Hub) ManualAssign(sessionID, csID string) error {
 func (h *Hub) CloseSession(sessionID string) (*store.Session, bool) {
 	sess, ok := h.Store.UpdateSession(sessionID, func(s *store.Session) {
 		if s.CSID != "" {
-			h.Store.IncCSLoad(s.CSID, -1)
+			if err := h.Store.IncCSLoad(s.CSID, -1); err != nil {
+				log.Printf("IncCSLoad: %v", err)
+			}
 		}
 		s.Stage = protocol.StageClosed
 		s.ClosedAt = time.Now().UnixMilli()
@@ -509,7 +529,9 @@ func (h *Hub) CloseSession(sessionID string) (*store.Session, bool) {
 		Content: "会话已结束，感谢您的咨询。",
 		Ts: time.Now().UnixMilli(), Source: "system",
 	}
-	h.Store.AppendMessage(sys)
+	if err := h.Store.AppendMessage(sys); err != nil {
+		log.Printf("AppendMessage: %v", err)
+	}
 	env := protocol.Envelope{
 		ID: sys.ID, Type: protocol.TypeSystem, SessionID: sessionID,
 		Content: sys.Content, Meta: map[string]any{"stage": protocol.StageClosed}, Ts: sys.Ts,

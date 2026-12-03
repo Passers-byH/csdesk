@@ -23,7 +23,31 @@
         │                      └─ 坐席分配
         ▼
   HTTP API :3855  （REST + 静态前端）
+        │
+        ▼
+  PostgreSQL（会话 / 消息 / 队列 / 坐席 / 知识库）
 ```
+
+## 数据持久化（PostgreSQL）
+
+所有业务数据写入 Postgres：
+
+| 表 | 内容 |
+|------|------|
+| `sessions` / `messages` | 会话与聊天记录 |
+| `queue_items` | 人工排队 |
+| `cs_agents` | 坐席档案与在线负载 |
+| `knowledge_docs` | RAG 知识库条目 |
+
+连接串通过环境变量或启动参数传入：
+
+```bash
+export DATABASE_URL='postgres://csdesk:csdesk@127.0.0.1:5432/csdesk?sslmode=disable'
+# 或
+go run ./cmd/server -db "$DATABASE_URL" ...
+```
+
+服务启动时自动执行 `server/internal/db/migrations/*.sql`。
 
 ## 快速开始
 
@@ -31,10 +55,12 @@
 
 - Go 1.22+
 - Node.js 20+
+- PostgreSQL 14+
 
 ### 一键运行（推荐）
 
 ```bash
+cp .env.example .env   # 按需修改 DATABASE_URL
 make deps
 make run
 ```
@@ -49,8 +75,9 @@ make run
 终端 1 — Go 服务：
 
 ```bash
+export DATABASE_URL='postgres://csdesk:csdesk@127.0.0.1:5432/csdesk?sslmode=disable'
 cd server
-go run ./cmd/server -http :3855 -ws tcp://0.0.0.0:3856 -data ./data
+go run ./cmd/server -http :3855 -ws tcp://0.0.0.0:3856
 ```
 
 终端 2 — Vue：
@@ -85,6 +112,11 @@ npm run dev
 ## 目录
 
 ```
-server/          Go + gnet IM 与 REST
-web/             Vue3 H5 + 管理后台
+server/                         Go + gnet IM 与 REST
+server/internal/db/migrations/  Postgres schema
+web/                            Vue3 H5 + 管理后台
 ```
+
+## 缓存说明
+
+当前未引入 Redis：检索用进程内知识库快照，连接态在 Hub 内存中；持久真相在 Postgres。需要水平扩展时，可把在线坐席 / 排队热数据再拆到 Redis。

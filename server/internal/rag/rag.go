@@ -1,9 +1,8 @@
 package rag
 
 import (
-	"encoding/json"
-	"os"
-	"path/filepath"
+	"context"
+	"log"
 	"sort"
 	"strings"
 	"sync"
@@ -12,37 +11,44 @@ import (
 
 	"github.com/csdesk/im-server/internal/store"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// Engine is a lightweight local RAG store using keyword / BM25-ish scoring.
-// When OPENAI_API_KEY is set later, embeddings can replace the scorer without
-// changing the Retrieve API.
+// Engine stores knowledge docs in PostgreSQL and keeps an in-memory
+// snapshot for low-latency retrieval scoring.
 type Engine struct {
 	mu   sync.RWMutex
 	docs map[string]*store.KnowledgeDoc
-	path string
+	pool *pgxpool.Pool
 }
 
 type Hit struct {
-	Doc    store.KnowledgeDoc `json:"doc"`
-	Score  float64            `json:"score"`
-	Snippet string            `json:"snippet"`
+	Doc     store.KnowledgeDoc `json:"doc"`
+	Score   float64            `json:"score"`
+	Snippet string             `json:"snippet"`
 }
 
-func NewEngine(dataPath string) *Engine {
+func NewEngine(pool *pgxpool.Pool) *Engine {
 	e := &Engine{
 		docs: make(map[string]*store.KnowledgeDoc),
-		path: dataPath,
+		pool: pool,
 	}
-	_ = os.MkdirAll(filepath.Dir(dataPath), 0o755)
-	if err := e.load(); err != nil || len(e.docs) == 0 {
-		e.seed()
-		_ = e.persist()
+	if err := e.reload(); err != nil {
+		log.Printf("rag reload: %v", err)
+	}
+	if len(e.docs) == 0 {
+		if err := e.seed(); err != nil {
+			log.Printf("rag seed: %v", err)
+		}
 	}
 	return e
 }
 
-func (e *Engine) seed() {
+func (e *Engine) ctx() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), 5*time.Second)
+}
+
+func (e *Engine) seed() error {
 	now := time.Now().UnixMilli()
 	samples := []store.KnowledgeDoc{
 		{
@@ -86,43 +92,63 @@ func (e *Engine) seed() {
 			Tags: []string{"优惠券", "促销", "账单"}, UpdatedAt: now, Enabled: true,
 		},
 	}
-	for i := range samples {
-		d := samples[i]
-		e.docs[d.ID] = &d
+	for _, d := range samples {
+		if err := e.persistDoc(d); err != nil {
+			return err
+		}
 	}
+	return e.reload()
 }
 
-func (e *Engine) load() error {
-	b, err := os.ReadFile(e.path)
+func (e *Engine) reload() error {
+	ctx, cancel := e.ctx()
+	defer cancel()
+	rows, err := e.pool.Query(ctx, `
+		SELECT id, title, category, content, tags, updated_at, enabled
+		FROM knowledge_docs
+	`)
 	if err != nil {
 		return err
 	}
-	var docs []store.KnowledgeDoc
-	if err := json.Unmarshal(b, &docs); err != nil {
-		return err
+	defer rows.Close()
+	next := make(map[string]*store.KnowledgeDoc)
+	for rows.Next() {
+		var d store.KnowledgeDoc
+		var tags []string
+		if err := rows.Scan(&d.ID, &d.Title, &d.Category, &d.Content, &tags, &d.UpdatedAt, &d.Enabled); err != nil {
+			continue
+		}
+		if tags == nil {
+			tags = []string{}
+		}
+		d.Tags = tags
+		cp := d
+		next[d.ID] = &cp
 	}
 	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.docs = make(map[string]*store.KnowledgeDoc, len(docs))
-	for i := range docs {
-		d := docs[i]
-		e.docs[d.ID] = &d
-	}
+	e.docs = next
+	e.mu.Unlock()
 	return nil
 }
 
-func (e *Engine) persist() error {
-	e.mu.RLock()
-	docs := make([]store.KnowledgeDoc, 0, len(e.docs))
-	for _, d := range e.docs {
-		docs = append(docs, *d)
+func (e *Engine) persistDoc(doc store.KnowledgeDoc) error {
+	ctx, cancel := e.ctx()
+	defer cancel()
+	if doc.Tags == nil {
+		doc.Tags = []string{}
 	}
-	e.mu.RUnlock()
-	b, err := json.MarshalIndent(docs, "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(e.path, b, 0o644)
+	_, err := e.pool.Exec(ctx, `
+		INSERT INTO knowledge_docs (id, title, category, content, tags, updated_at, enabled)
+		VALUES ($1,$2,$3,$4,$5,$6,$7)
+		ON CONFLICT (id) DO UPDATE SET
+			title=EXCLUDED.title,
+			category=EXCLUDED.category,
+			content=EXCLUDED.content,
+			tags=EXCLUDED.tags,
+			updated_at=EXCLUDED.updated_at,
+			enabled=EXCLUDED.enabled
+	`, doc.ID, doc.Title, doc.Category, doc.Content, doc.Tags, doc.UpdatedAt, doc.Enabled)
+	return err
 }
 
 func (e *Engine) List() []store.KnowledgeDoc {
@@ -148,41 +174,36 @@ func (e *Engine) Get(id string) (*store.KnowledgeDoc, bool) {
 }
 
 func (e *Engine) Upsert(doc store.KnowledgeDoc) store.KnowledgeDoc {
-	e.mu.Lock()
-	defer e.mu.Unlock()
 	if doc.ID == "" {
 		doc.ID = uuid.NewString()
 	}
 	doc.UpdatedAt = time.Now().UnixMilli()
-	e.docs[doc.ID] = &doc
-	_ = e.persistLocked()
+	if doc.Tags == nil {
+		doc.Tags = []string{}
+	}
+	if err := e.persistDoc(doc); err != nil {
+		log.Printf("rag upsert: %v", err)
+	}
+	e.mu.Lock()
+	cp := doc
+	e.docs[doc.ID] = &cp
+	e.mu.Unlock()
 	return doc
 }
 
 func (e *Engine) Delete(id string) bool {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if _, ok := e.docs[id]; !ok {
+	ctx, cancel := e.ctx()
+	defer cancel()
+	tag, err := e.pool.Exec(ctx, `DELETE FROM knowledge_docs WHERE id=$1`, id)
+	if err != nil || tag.RowsAffected() == 0 {
 		return false
 	}
+	e.mu.Lock()
 	delete(e.docs, id)
-	_ = e.persistLocked()
+	e.mu.Unlock()
 	return true
 }
 
-func (e *Engine) persistLocked() error {
-	docs := make([]store.KnowledgeDoc, 0, len(e.docs))
-	for _, d := range e.docs {
-		docs = append(docs, *d)
-	}
-	b, err := json.MarshalIndent(docs, "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(e.path, b, 0o644)
-}
-
-// Retrieve returns top-k knowledge hits for a query.
 func (e *Engine) Retrieve(query string, topK int) []Hit {
 	if topK <= 0 {
 		topK = 3
@@ -253,7 +274,7 @@ func scoreDoc(tokens []string, d *store.KnowledgeDoc) float64 {
 		}
 		w := 1.0
 		if len([]rune(t)) == 1 {
-			w = 0.35 // single Chinese char weaker
+			w = 0.35
 		}
 		if strings.Contains(strings.ToLower(d.Title), t) {
 			w *= 2.5
@@ -276,7 +297,6 @@ func snippet(s string, n int) string {
 	return string(runes[:n]) + "…"
 }
 
-// InferSkill guesses CS skill from query + RAG categories.
 func InferSkill(query string, hits []Hit) string {
 	q := strings.ToLower(query)
 	rules := []struct {

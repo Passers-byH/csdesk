@@ -1,13 +1,14 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"log"
 	"net/http"
-	"os"
-	"path/filepath"
+	"time"
 
 	"github.com/csdesk/im-server/internal/api"
+	"github.com/csdesk/im-server/internal/db"
 	"github.com/csdesk/im-server/internal/hub"
 	"github.com/csdesk/im-server/internal/rag"
 	"github.com/csdesk/im-server/internal/store"
@@ -18,15 +19,24 @@ func main() {
 	httpAddr := flag.String("http", ":3855", "HTTP API + static UI listen address")
 	wsAddr := flag.String("ws", "tcp://0.0.0.0:3856", "gnet WebSocket IM listen address")
 	webDir := flag.String("web", "", "directory of built web assets (optional)")
-	dataDir := flag.String("data", "./data", "data directory for knowledge base")
+	dbURL := flag.String("db", "", "PostgreSQL URL (default: env DATABASE_URL)")
 	flag.Parse()
 
-	kbPath := filepath.Join(*dataDir, "kb.json")
-	_ = os.MkdirAll(*dataDir, 0o755)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
 
-	st := store.NewMemoryStore()
-	st.SeedCS()
-	engine := rag.NewEngine(kbPath)
+	pool, err := db.Open(ctx, *dbURL)
+	if err != nil {
+		log.Fatalf("postgres: %v", err)
+	}
+	defer pool.Close()
+	log.Printf("connected to PostgreSQL")
+
+	st := store.NewPGStore(pool)
+	if err := st.SeedCS(); err != nil {
+		log.Fatalf("seed cs agents: %v", err)
+	}
+	engine := rag.NewEngine(pool)
 	h := hub.New(st, engine)
 
 	apiSrv := &api.Server{Hub: h, Store: st, RAG: engine, WebDir: *webDir}
