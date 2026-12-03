@@ -661,7 +661,7 @@ onMounted(async () => {
 }
 
 .col {
-  background: rgba(255, 250, 243, 0.7);
+  background: var(--panel-bg);
   border: 1px solid var(--line);
   border-radius: var(--radius);
   padding: 0.85rem;
@@ -854,7 +854,7 @@ onMounted(async () => {
 .kb-hit {
   text-align: left;
   border: 1px solid var(--line);
-  background: rgba(255, 255, 255, 0.8);
+  background: var(--panel-bg-soft);
   border-radius: 10px;
   padding: 0.55rem 0.7rem;
   cursor: pointer;

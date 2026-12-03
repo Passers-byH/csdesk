@@ -125,7 +125,7 @@ header p {
 .cards article {
   padding: 1rem 1.1rem;
   border-radius: var(--radius);
-  background: rgba(255, 250, 243, 0.75);
+  background: var(--panel-bg);
   border: 1px solid var(--line);
   animation: rise-in 0.4s ease both;
 }

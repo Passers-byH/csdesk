@@ -32,7 +32,7 @@ const router = createRouter({
           path: 'kb',
           name: 'kb',
           component: () => import('../views/admin/KnowledgeView.vue'),
-          meta: { title: '知识库', requiresAuth: true, roles: ['cs', 'admin'] },
+          meta: { title: '资料库', requiresAuth: true, roles: ['cs', 'admin'] },
         },
         {
           path: 'overview',

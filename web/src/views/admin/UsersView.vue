@@ -393,17 +393,6 @@ onMounted(load)
   }
 }
 
-.panel {
-  background: rgba(255, 255, 255, 0.72);
-  border: 1px solid rgba(11, 61, 74, 0.08);
-  border-radius: 16px;
-  padding: 1rem 1.1rem;
-}
-
-.panel h3 {
-  margin: 0 0 0.85rem;
-  font-size: 1rem;
-}
 
 .form {
   display: grid;
@@ -448,7 +437,7 @@ onMounted(load)
 .row-card {
   padding: 0.8rem 0.85rem;
   border-radius: 12px;
-  background: rgba(255, 255, 255, 0.9);
+  background: var(--panel-bg-soft);
   border: 1px solid rgba(11, 61, 74, 0.06);
 }
 

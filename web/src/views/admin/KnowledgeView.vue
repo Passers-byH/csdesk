@@ -10,8 +10,11 @@ const groups = ref<CSGroup[]>([])
 const hits = ref<RagHit[]>([])
 const q = ref('')
 const saving = ref(false)
+const importing = ref(false)
 const error = ref('')
+const notice = ref('')
 const scopeFilter = ref<'all' | 'public' | 'private'>('all')
+const fileInput = ref<HTMLInputElement | null>(null)
 
 const isAdmin = computed(() => auth.user?.role === 'admin')
 const myGroupId = computed(
@@ -97,6 +100,7 @@ function reset() {
 
 async function save() {
   error.value = ''
+  notice.value = ''
   saving.value = true
   try {
     const visibility: KnowledgeVisibility = isAdmin.value ? form.value.visibility : 'private'
@@ -117,6 +121,7 @@ async function save() {
     if (form.value.id) await api.kbUpdate(form.value.id, payload)
     else await api.kbCreate(payload)
     reset()
+    notice.value = '知识条目已保存'
     await load()
   } catch (e) {
     error.value = e instanceof Error ? e.message : '保存失败'
@@ -137,16 +142,53 @@ async function search() {
   hits.value = await api.kbSearch(q.value.trim())
 }
 
+function pickImport() {
+  fileInput.value?.click()
+}
+
+async function onImportFile(ev: Event) {
+  const input = ev.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  error.value = ''
+  notice.value = ''
+  const lower = file.name.toLowerCase()
+  if (!/\.(pdf|docx|md|markdown|txt)$/.test(lower)) {
+    error.value = '仅支持 PDF、Word(.docx)、Markdown(.md) 与文本(.txt)'
+    return
+  }
+  importing.value = true
+  try {
+    const visibility: KnowledgeVisibility = isAdmin.value ? form.value.visibility : 'private'
+    const groupId = visibility === 'private' ? (isAdmin.value ? form.value.groupId : myGroupId.value) : ''
+    const doc = await api.kbImport(file, {
+      title: form.value.title.trim() || undefined,
+      category: form.value.category,
+      tags: form.value.tags,
+      visibility,
+      groupId,
+    })
+    notice.value = `已导入「${doc.title}」（${doc.content.length} 字）`
+    edit(doc)
+    await load()
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : '导入失败'
+  } finally {
+    importing.value = false
+  }
+}
+
 onMounted(load)
 </script>
 
 <template>
   <div class="kb">
-    <header class="head">
+    <header class="page-head">
       <div>
-        <h2>RAG 知识库</h2>
+        <h2>资料库</h2>
         <p>
-          公共知识库全员可用；私有知识库按客服组隔离，其他组接待时检索不到。
+          支持手写条目，也可导入 PDF / Word(.docx) / Markdown。公共资料全员可用，私有资料按客服组隔离。
           <template v-if="!isAdmin">你可维护本组（{{ groupName(myGroupId) }}）私有条目。</template>
         </p>
       </div>
@@ -180,25 +222,36 @@ onMounted(load)
       >
         {{ f[1] }}
       </button>
+      <div class="import-actions">
+        <input
+          ref="fileInput"
+          class="sr-only"
+          type="file"
+          accept=".pdf,.docx,.md,.markdown,.txt,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/markdown,text/plain"
+          @change="onImportFile"
+        />
+        <button class="btn btn-accent" type="button" :disabled="importing" @click="pickImport">
+          {{ importing ? '导入中…' : '导入文档' }}
+        </button>
+      </div>
     </div>
+
+    <p v-if="error" class="error">{{ error }}</p>
+    <p v-if="notice" class="notice">{{ notice }}</p>
 
     <div class="grid">
       <section class="panel">
-        <h3>{{ form.id ? '编辑条目' : '新建条目' }}</h3>
+        <h3>{{ form.id ? '编辑条目' : '新建 / 导入预览' }}</h3>
         <form class="form" @submit.prevent="save">
           <label>
             标题
-            <input v-model="form.title" class="field" required />
+            <input v-model="form.title" class="field" required placeholder="导入时可留空，默认用文件名" />
           </label>
           <label>
             可见范围
-            <select
-              v-model="form.visibility"
-              class="field"
-              :disabled="!isAdmin"
-            >
-              <option v-if="isAdmin" value="public">公共知识库</option>
-              <option value="private">私有知识库（按组隔离）</option>
+            <select v-model="form.visibility" class="field" :disabled="!isAdmin">
+              <option v-if="isAdmin" value="public">公共资料库</option>
+              <option value="private">私有资料库（按组隔离）</option>
             </select>
           </label>
           <label v-if="form.visibility === 'private'">
@@ -219,16 +272,21 @@ onMounted(load)
           </label>
           <label>
             正文
-            <textarea v-model="form.content" class="field" rows="8" required />
+            <textarea
+              v-model="form.content"
+              class="field"
+              rows="8"
+              required
+              placeholder="可手写，或先导入 PDF / Word / Markdown 再微调"
+            />
           </label>
           <label class="check">
             <input v-model="form.enabled" type="checkbox" />
             启用
           </label>
-          <p v-if="error" class="error">{{ error }}</p>
           <div class="actions">
             <button class="btn btn-primary" type="submit" :disabled="saving">
-              {{ saving ? '保存中…' : '保存到知识库' }}
+              {{ saving ? '保存中…' : '保存到资料库' }}
             </button>
             <button class="btn btn-ghost" type="button" @click="reset">清空</button>
           </div>
@@ -251,52 +309,18 @@ onMounted(load)
           <div class="row">
             <span class="tags">{{ d.tags.join(' · ') }}</span>
             <div class="actions">
-              <button
-                v-if="canEdit(d)"
-                class="btn btn-ghost"
-                type="button"
-                @click="edit(d)"
-              >
-                编辑
-              </button>
-              <button
-                v-if="canEdit(d)"
-                class="btn btn-ghost"
-                type="button"
-                @click="remove(d)"
-              >
-                删除
-              </button>
+              <button v-if="canEdit(d)" class="btn btn-ghost" type="button" @click="edit(d)">编辑</button>
+              <button v-if="canEdit(d)" class="btn btn-ghost" type="button" @click="remove(d)">删除</button>
             </div>
           </div>
         </article>
-        <p v-if="!filteredDocs.length" class="empty">暂无可见知识条目</p>
+        <p v-if="!filteredDocs.length" class="empty">暂无可见资料条目</p>
       </section>
     </div>
   </div>
 </template>
 
 <style scoped>
-.head {
-  display: flex;
-  justify-content: space-between;
-  gap: 1rem;
-  align-items: end;
-  margin-bottom: 1rem;
-  animation: rise-in 0.35s ease both;
-}
-
-.head h2 {
-  margin: 0;
-  font-family: var(--font-serif);
-  color: var(--ink);
-}
-
-.head p {
-  margin: 0.35rem 0 0;
-  color: var(--muted);
-}
-
 .search {
   display: grid;
   grid-template-columns: 1fr auto;
@@ -313,11 +337,23 @@ onMounted(load)
   display: flex;
   flex-wrap: wrap;
   gap: 0.35rem;
+  align-items: center;
   margin-bottom: 0.85rem;
 }
 
-.toolbar .on {
-  background: rgba(11, 61, 74, 0.1);
+.import-actions {
+  margin-left: auto;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  border: 0;
 }
 
 .hits {
@@ -328,9 +364,9 @@ onMounted(load)
 
 .hits article {
   padding: 0.75rem 0.9rem;
-  border-radius: 14px;
-  background: rgba(232, 146, 74, 0.1);
-  border: 1px solid rgba(232, 146, 74, 0.25);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--line));
 }
 
 .hits p {
@@ -344,18 +380,6 @@ onMounted(load)
   gap: 0.85rem;
 }
 
-.panel {
-  background: rgba(255, 250, 243, 0.7);
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  padding: 0.95rem;
-}
-
-.panel h3 {
-  margin: 0 0 0.85rem;
-  color: var(--ink);
-}
-
 .form {
   display: grid;
   gap: 0.7rem;
@@ -365,6 +389,7 @@ onMounted(load)
   display: grid;
   gap: 0.35rem;
   font-size: 0.9rem;
+  color: var(--muted);
 }
 
 .check {
@@ -376,11 +401,7 @@ onMounted(load)
 .actions {
   display: flex;
   gap: 0.45rem;
-}
-
-.error {
-  color: var(--danger);
-  margin: 0;
+  flex-wrap: wrap;
 }
 
 .list {
@@ -432,12 +453,15 @@ onMounted(load)
 
 @media (max-width: 960px) {
   .grid,
-  .head {
+  .page-head {
     grid-template-columns: 1fr;
     display: grid;
   }
   .search {
     min-width: 0;
+  }
+  .import-actions {
+    margin-left: 0;
   }
 }
 </style>

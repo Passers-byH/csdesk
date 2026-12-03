@@ -355,9 +355,6 @@ onMounted(load)
   display: grid;
   gap: 0.9rem;
   padding: 1.1rem 1.15rem;
-  border: 1px solid var(--line);
-  border-radius: 18px;
-  background: rgba(255, 252, 247, 0.78);
 }
 
 .providers {
@@ -369,7 +366,7 @@ onMounted(load)
 .provider {
   appearance: none;
   border: 1px solid var(--line);
-  background: #fff;
+  background: var(--field-bg);
   color: var(--ink);
   border-radius: 999px;
   padding: 0.45rem 0.9rem;

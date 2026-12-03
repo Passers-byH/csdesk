@@ -222,17 +222,6 @@ onMounted(load)
   gap: 0.85rem;
 }
 
-.panel {
-  border: 1px solid var(--line);
-  background: color-mix(in srgb, var(--paper) 92%, transparent);
-  padding: 0.85rem;
-}
-
-.panel h3 {
-  margin: 0 0 0.75rem;
-  font-size: 0.95rem;
-  color: var(--ink);
-}
 
 .form {
   display: grid;

@@ -8,6 +8,7 @@ import type {
   EmbedStatus,
   ChatMessage,
   KnowledgeDoc,
+  KnowledgeVisibility,
   LeadUser,
   LeadPage,
   LeadPageSize,
@@ -203,6 +204,37 @@ export const api = {
     req<KnowledgeDoc>(`/api/kb/${id}`, { method: 'PUT', body: JSON.stringify(doc) }),
   kbDelete: (id: string) => req<{ ok: boolean }>(`/api/kb/${id}`, { method: 'DELETE' }),
   kbSearch: (q: string) => req<RagHit[]>(`/api/kb/search?q=${encodeURIComponent(q)}`),
+  kbImport: async (file: File, meta: {
+    title?: string
+    category?: string
+    tags?: string
+    visibility?: KnowledgeVisibility
+    groupId?: string
+  }) => {
+    const body = new FormData()
+    body.append('file', file)
+    if (meta.title) body.append('title', meta.title)
+    if (meta.category) body.append('category', meta.category)
+    if (meta.tags) body.append('tags', meta.tags)
+    if (meta.visibility) body.append('visibility', meta.visibility)
+    if (meta.groupId) body.append('groupId', meta.groupId)
+    const res = await fetch(`${config.apiBase()}/api/kb/import`, {
+      method: 'POST',
+      headers: { ...authHeader() },
+      body,
+    })
+    if (!res.ok) {
+      let message = res.statusText
+      try {
+        const data = await res.json()
+        if (data?.error) message = data.error
+      } catch {
+        /* ignore */
+      }
+      throw new Error(message || res.statusText)
+    }
+    return res.json() as Promise<KnowledgeDoc>
+  },
   kbEmbedStatus: () => req<EmbedStatus>('/api/kb/embed-status'),
   kbReindex: () => req<ReindexResult>('/api/kb/reindex', { method: 'POST' }),
   llmSettings: () => req<LLMSettingsResponse>('/api/llm/settings'),

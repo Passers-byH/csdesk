@@ -83,7 +83,7 @@ async function submit() {
   gap: 0.85rem;
   padding: 1.35rem;
   border-radius: var(--radius);
-  background: rgba(255, 250, 243, 0.82);
+  background: var(--panel-bg);
   border: 1px solid var(--line);
   box-shadow: var(--shadow);
   animation: rise-in 0.35s ease both;

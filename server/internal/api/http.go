@@ -14,6 +14,7 @@ import (
 
 	"github.com/csdesk/im-server/internal/auth"
 	"github.com/csdesk/im-server/internal/hub"
+	"github.com/csdesk/im-server/internal/kbimport"
 	"github.com/csdesk/im-server/internal/llm"
 	"github.com/csdesk/im-server/internal/protocol"
 	"github.com/csdesk/im-server/internal/rag"
@@ -73,10 +74,11 @@ func (s *Server) Handler() http.Handler {
 		mux.HandleFunc("/ws", s.WSHandler)
 	}
 	mux.HandleFunc("/api/kb", s.handleKB)
-	mux.HandleFunc("/api/kb/", s.handleKBItem)
+	mux.HandleFunc("/api/kb/import", s.handleKBImport)
 	mux.HandleFunc("/api/kb/search", s.handleKBSearch)
 	mux.HandleFunc("/api/kb/embed-status", s.handleKBEmbedStatus)
 	mux.HandleFunc("/api/kb/reindex", s.handleKBReindex)
+	mux.HandleFunc("/api/kb/", s.handleKBItem)
 	mux.HandleFunc("/api/llm/settings", s.handleLLMSettings)
 	mux.HandleFunc("/api/llm/test", s.handleLLMTest)
 	mux.HandleFunc("/api/stats", s.handleStats)
@@ -830,6 +832,77 @@ func (s *Server) handleKBSearch(w http.ResponseWriter, r *http.Request) {
 	}
 	q := r.URL.Query().Get("q")
 	writeJSON(w, 200, s.RAG.RetrieveFor(q, 5, s.kbAccess(claims)))
+}
+
+func (s *Server) handleKBImport(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, 405, map[string]string{"error": "method not allowed"})
+		return
+	}
+	claims, ok := s.requireAuth(w, r, "admin", "cs")
+	if !ok {
+		return
+	}
+	if err := r.ParseMultipartForm(14 << 20); err != nil {
+		writeJSON(w, 400, map[string]string{"error": "请上传有效文件（PDF / Word / Markdown）"})
+		return
+	}
+	file, header, err := r.FormFile("file")
+	if err != nil {
+		writeJSON(w, 400, map[string]string{"error": "缺少上传文件 field=file"})
+		return
+	}
+	defer file.Close()
+
+	titleHint := strings.TrimSpace(r.FormValue("title"))
+	category := strings.TrimSpace(r.FormValue("category"))
+	if category == "" {
+		category = "general"
+	}
+	tagsRaw := strings.TrimSpace(r.FormValue("tags"))
+	visibility := strings.TrimSpace(r.FormValue("visibility"))
+	groupID := strings.TrimSpace(r.FormValue("groupId"))
+
+	parsedTitle, content, err := kbimport.ExtractText(header.Filename, file)
+	if err != nil {
+		writeJSON(w, 400, map[string]string{"error": err.Error()})
+		return
+	}
+	title := titleHint
+	if title == "" {
+		title = parsedTitle
+	}
+
+	tags := []string{}
+	for _, part := range strings.FieldsFunc(tagsRaw, func(r rune) bool {
+		return r == ',' || r == '，' || r == ';' || r == '；'
+	}) {
+		part = strings.TrimSpace(part)
+		if part != "" {
+			tags = append(tags, part)
+		}
+	}
+	ext := strings.ToLower(filepath.Ext(header.Filename))
+	if ext != "" {
+		tags = append(tags, "import"+ext)
+	}
+
+	doc := store.KnowledgeDoc{
+		Title:      title,
+		Category:   category,
+		Content:    content,
+		Tags:       tags,
+		Enabled:    true,
+		Visibility: visibility,
+		GroupID:    groupID,
+	}
+	prepared, err := s.prepareKBDoc(claims, doc)
+	if err != nil {
+		writeJSON(w, 400, map[string]string{"error": err.Error()})
+		return
+	}
+	out := s.RAG.Upsert(prepared)
+	writeJSON(w, 200, out)
 }
 
 func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {

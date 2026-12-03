@@ -50,8 +50,8 @@ const nav = computed(() => {
     {
       to: '/admin/kb',
       name: 'kb',
-      label: '知识库',
-      desc: 'RAG 条目',
+      label: '资料库',
+      desc: '文档 / RAG',
       badge: null as number | null,
       roles: ['cs', 'admin'],
     },
