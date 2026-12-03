@@ -200,6 +200,82 @@ func (h *Hub) broadcastToCS(env protocol.Envelope) {
 	}
 }
 
+func (h *Hub) localHasUser(userID string) bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	_, ok := h.byUser[userID]
+	return ok
+}
+
+func (h *Hub) localHasCS(csID string) bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	_, ok := h.byCS[csID]
+	return ok
+}
+
+// routeToUser delivers to the gateway that owns the user WebSocket.
+// Outbox consumer must keep using sendToUser (local only) to avoid loops.
+func (h *Hub) routeToUser(userID string, env protocol.Envelope) {
+	if userID == "" {
+		return
+	}
+	if h.Bus == nil || h.localHasUser(userID) {
+		h.sendToUser(userID, env)
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	gw, err := h.Bus.LookupUserGateway(ctx, userID)
+	if err != nil || gw == "" || gw == h.Bus.GatewayID {
+		h.sendToUser(userID, env)
+		return
+	}
+	raw, err := json.Marshal(env)
+	if err != nil {
+		return
+	}
+	_ = h.Bus.PublishOutbox(ctx, gw, redisx.OutboxEvent{
+		Type: "deliver_user", UserID: userID, Envelope: raw,
+	})
+}
+
+// routeToCS delivers to the gateway that owns the CS WebSocket.
+func (h *Hub) routeToCS(csID string, env protocol.Envelope) {
+	if csID == "" {
+		return
+	}
+	if h.Bus == nil || h.localHasCS(csID) {
+		h.sendToCS(csID, env)
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	gw, err := h.Bus.LookupCSGateway(ctx, csID)
+	if err != nil || gw == "" || gw == h.Bus.GatewayID {
+		h.sendToCS(csID, env)
+		return
+	}
+	raw, err := json.Marshal(env)
+	if err != nil {
+		return
+	}
+	_ = h.Bus.PublishOutbox(ctx, gw, redisx.OutboxEvent{
+		Type: "deliver_cs", CSID: csID, Envelope: raw,
+	})
+}
+
+// routeBroadcastCS fans out to local CS connections and every other gateway.
+func (h *Hub) routeBroadcastCS(env protocol.Envelope) {
+	h.broadcastToCS(env)
+	if h.Bus == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_ = h.Bus.RouteDeliver(ctx, "", "", env, true, h.Bus.GatewayID)
+}
+
 func (h *Hub) HandleMessage(connID string, raw []byte) {
 	var env protocol.Envelope
 	if err := json.Unmarshal(raw, &env); err != nil {
@@ -336,12 +412,12 @@ func (h *Hub) handleChat(c *Client, env protocol.Envelope) {
 		Content: msg.Content, Ts: msg.Ts,
 	}
 
-	// fanout
-	h.sendToUser(sess.UserID, out)
+	// fanout across gateways when user / CS sit on different instances
+	h.routeToUser(sess.UserID, out)
 	if sess.CSID != "" {
-		h.sendToCS(sess.CSID, out)
+		h.routeToCS(sess.CSID, out)
 	}
-	h.broadcastToCS(protocol.Envelope{
+	h.routeBroadcastCS(protocol.Envelope{
 		ID: uuid.NewString(), Type: protocol.TypeAck, SessionID: sess.ID,
 		Content: "message", Meta: map[string]any{"message": msg, "session": sess}, Ts: now,
 	})
@@ -354,7 +430,7 @@ func (h *Hub) handleChat(c *Client, env protocol.Envelope) {
 
 func (h *Hub) replyAsAgent(sess *store.Session, userText string) {
 	// Show typing while the model / RAG runs so the guest sees progress.
-	h.sendToUser(sess.UserID, protocol.Envelope{
+	h.routeToUser(sess.UserID, protocol.Envelope{
 		ID: uuid.NewString(), Type: protocol.TypeTyping, SessionID: sess.ID,
 		From: "agent-bot", FromRole: protocol.RoleAgent, FromName: "智能助手",
 		Ts: time.Now().UnixMilli(),
@@ -405,8 +481,8 @@ func (h *Hub) ApplyAgentReply(sessionID, userID, userText string, reply agent.Re
 		From: "agent-bot", FromRole: protocol.RoleAgent, FromName: "智能助手",
 		Content: msg.Content, Meta: meta, Ts: now,
 	}
-	h.sendToUser(userID, env)
-	h.broadcastToCS(protocol.Envelope{
+	h.routeToUser(userID, env)
+	h.routeBroadcastCS(protocol.Envelope{
 		ID: uuid.NewString(), Type: protocol.TypeAck, SessionID: sessionID,
 		Content: "agent_reply", Meta: map[string]any{"message": msg, "source": reply.Source}, Ts: now,
 	})
@@ -469,13 +545,13 @@ func (h *Hub) escalateSession(sessionID, skill, note string) {
 	if err := h.Store.AppendMessage(sys); err != nil {
 		log.Printf("AppendMessage: %v", err)
 	}
-	h.sendToUser(sess.UserID, protocol.Envelope{
+	h.routeToUser(sess.UserID, protocol.Envelope{
 		ID: sys.ID, Type: protocol.TypeSystem, SessionID: sessionID,
 		FromRole: protocol.RoleSystem, Content: sys.Content, Ts: sys.Ts,
 		Meta: map[string]any{"stage": protocol.StageQueued, "queueLen": h.Store.QueueLen()},
 	})
 
-	h.broadcastToCS(protocol.Envelope{
+	h.routeBroadcastCS(protocol.Envelope{
 		ID: uuid.NewString(), Type: protocol.TypeEscalate, SessionID: sessionID,
 		Content: "new_queue", Meta: map[string]any{"session": sess, "queue": h.queueSnapshot()},
 		Ts: time.Now().UnixMilli(),
@@ -567,9 +643,9 @@ func (h *Hub) assignToCS(sessionID, csID string) {
 		},
 		Ts: time.Now().UnixMilli(),
 	}
-	h.sendToUser(sess.UserID, payload)
-	h.sendToCS(csID, payload)
-	h.broadcastToCS(protocol.Envelope{
+	h.routeToUser(sess.UserID, payload)
+	h.routeToCS(csID, payload)
+	h.routeBroadcastCS(protocol.Envelope{
 		ID: uuid.NewString(), Type: protocol.TypeAssign, SessionID: sessionID,
 		Content: "assigned_broadcast",
 		Meta:    map[string]any{"session": sess, "queue": h.queueSnapshot()},
@@ -587,10 +663,10 @@ func (h *Hub) handleTyping(c *Client, env protocol.Envelope) {
 		From: c.UserID, FromRole: c.Role, FromName: c.UserName, Ts: time.Now().UnixMilli(),
 	}
 	if c.Role == protocol.RoleUser && sess.CSID != "" {
-		h.sendToCS(sess.CSID, out)
+		h.routeToCS(sess.CSID, out)
 	}
 	if c.Role == protocol.RoleCS {
-		h.sendToUser(sess.UserID, out)
+		h.routeToUser(sess.UserID, out)
 	}
 }
 
@@ -606,7 +682,7 @@ func (h *Hub) queueSnapshot() []store.Session {
 }
 
 func (h *Hub) broadcastCSPresence() {
-	h.broadcastToCS(protocol.Envelope{
+	h.routeBroadcastCS(protocol.Envelope{
 		ID: uuid.NewString(), Type: protocol.TypePresence,
 		Content: "cs_update",
 		Meta:    map[string]any{"agents": h.Store.ListCS(), "queue": h.queueSnapshot()},
@@ -647,9 +723,9 @@ func (h *Hub) CloseSession(sessionID string) (*store.Session, bool) {
 		ID: sys.ID, Type: protocol.TypeSystem, SessionID: sessionID,
 		Content: sys.Content, Meta: map[string]any{"stage": protocol.StageClosed}, Ts: sys.Ts,
 	}
-	h.sendToUser(sess.UserID, env)
+	h.routeToUser(sess.UserID, env)
 	if sess.CSID != "" {
-		h.sendToCS(sess.CSID, env)
+		h.routeToCS(sess.CSID, env)
 	}
 	return sess, true
 }

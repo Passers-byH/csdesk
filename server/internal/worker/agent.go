@@ -86,10 +86,7 @@ func (w *AgentWorker) handle(ctx context.Context, job *redisx.AgentJob) error {
 		ID: uuid.NewString(), Type: protocol.TypeAck, SessionID: job.SessionID,
 		Content: "agent_reply", Meta: map[string]any{"message": msg, "source": reply.Source}, Ts: now,
 	}
-	ackRaw, _ := json.Marshal(ack)
-	_ = w.Bus.PublishOutbox(ctx, job.GatewayID, redisx.OutboxEvent{
-		Type: "broadcast_cs", Envelope: ackRaw,
-	})
+	_ = w.Bus.BroadcastCS(ctx, ack)
 
 	if reply.SuggestCS && (reply.Source == "system" || agent.IsExplicitEscalate(job.Text)) {
 		w.escalate(ctx, job, reply.Skill)
@@ -130,7 +127,5 @@ func (w *AgentWorker) escalate(ctx context.Context, job *redisx.AgentJob, skill 
 	_ = w.Bus.PublishOutbox(ctx, job.GatewayID, redisx.OutboxEvent{
 		Type: "deliver_user", UserID: job.UserID, Envelope: raw,
 	})
-	_ = w.Bus.PublishOutbox(ctx, job.GatewayID, redisx.OutboxEvent{
-		Type: "broadcast_cs", Envelope: raw,
-	})
+	_ = w.Bus.BroadcastCS(ctx, env)
 }

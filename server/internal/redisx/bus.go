@@ -128,6 +128,14 @@ func (b *Bus) LookupUserGateway(ctx context.Context, userID string) (string, err
 	return b.rdb.Get(ctx, KeyRouteUser+userID).Result()
 }
 
+func (b *Bus) LookupCSGateway(ctx context.Context, csID string) (string, error) {
+	return b.rdb.Get(ctx, KeyRouteCS+csID).Result()
+}
+
+func (b *Bus) ListGateways(ctx context.Context) ([]string, error) {
+	return b.rdb.SMembers(ctx, KeyGateways).Result()
+}
+
 func (b *Bus) EnqueueAgent(ctx context.Context, job AgentJob) error {
 	if job.ID == "" {
 		job.ID = uuid.NewString()
@@ -200,20 +208,23 @@ func (b *Bus) SubscribeOutbox(ctx context.Context, handler func(OutboxEvent)) er
 	return nil
 }
 
-func (b *Bus) RouteDeliver(ctx context.Context, userID, csID string, envelope any, broadcastCS bool) error {
+// RouteDeliver publishes an envelope to the gateway(s) that own the target
+// connections. skipGateway (usually the caller's own id) is omitted so the
+// caller can deliver locally without a duplicate outbox hop.
+func (b *Bus) RouteDeliver(ctx context.Context, userID, csID string, envelope any, broadcastCS bool, skipGateway string) error {
 	raw, err := json.Marshal(envelope)
 	if err != nil {
 		return err
 	}
 	if userID != "" {
 		gw, err := b.rdb.Get(ctx, KeyRouteUser+userID).Result()
-		if err == nil && gw != "" {
+		if err == nil && gw != "" && gw != skipGateway {
 			_ = b.PublishOutbox(ctx, gw, OutboxEvent{Type: "deliver_user", UserID: userID, Envelope: raw})
 		}
 	}
 	if csID != "" {
 		gw, err := b.rdb.Get(ctx, KeyRouteCS+csID).Result()
-		if err == nil && gw != "" {
+		if err == nil && gw != "" && gw != skipGateway {
 			_ = b.PublishOutbox(ctx, gw, OutboxEvent{Type: "deliver_cs", CSID: csID, Envelope: raw})
 		}
 	}
@@ -223,8 +234,28 @@ func (b *Bus) RouteDeliver(ctx context.Context, userID, csID string, envelope an
 			return err
 		}
 		for _, gw := range members {
+			if gw == skipGateway {
+				continue
+			}
 			_ = b.PublishOutbox(ctx, gw, OutboxEvent{Type: "broadcast_cs", Envelope: raw})
 		}
+	}
+	return nil
+}
+
+// BroadcastCS publishes to every registered gateway (including the caller).
+// Used by workers that have no local WebSocket connections.
+func (b *Bus) BroadcastCS(ctx context.Context, envelope any) error {
+	raw, err := json.Marshal(envelope)
+	if err != nil {
+		return err
+	}
+	members, err := b.rdb.SMembers(ctx, KeyGateways).Result()
+	if err != nil {
+		return err
+	}
+	for _, gw := range members {
+		_ = b.PublishOutbox(ctx, gw, OutboxEvent{Type: "broadcast_cs", Envelope: raw})
 	}
 	return nil
 }

@@ -157,6 +157,7 @@ web/                            Vue3 H5 + 管理后台
 
 ## 多服务说明
 
-- Gateway 将客户提问推入 Redis 列表 `csdesk:agent:jobs`，本机连接路由写入 `csdesk:route:user:*`
-- Agent-Worker 弹出任务，调用 Embed Middleware `/v1/search` + 大模型，再经 `csdesk:outbox:{gatewayId}` 回推
+- Gateway 将客户提问推入 Redis 列表 `csdesk:agent:jobs`，本机连接路由写入 `csdesk:route:user:*` / `csdesk:route:cs:*`
+- **跨网关投递**：聊天 / 打字 / 分配 / 结案等按路由表转发到对方所在 Gateway 的 `csdesk:outbox:{gatewayId}`；本机有连接则直送
+- Agent-Worker 弹出任务，调用 Embed Middleware `/v1/search` + 大模型，再经 outbox 回推用户网关，并向全部 Gateway 广播坐席侧 ACK
 - Embed Middleware 负责向量计算与 `kb_vectors` 读写；也可消费 `embed:jobs`
