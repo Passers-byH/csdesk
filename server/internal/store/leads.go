@@ -496,12 +496,12 @@ func (l *LeadStore) UpdateStaff(id string, patch LeadStaffPatch, allowGroupChang
 	if err != nil {
 		return nil, err
 	}
-	existing.Name = strings.TrimSpace(patch.Name)
-	existing.Phone = strings.TrimSpace(patch.Phone)
-	existing.Address = strings.TrimSpace(patch.Address)
-	if allowGroupChange && strings.TrimSpace(patch.GroupID) != "" {
-		existing.GroupID = NormalizeGroupID(patch.GroupID)
-	}
+	// 用户留资（姓名/手机/地址/分组）不可由后台修改，仅可更新转化相关字段。
+	_ = patch.Name
+	_ = patch.Phone
+	_ = patch.Address
+	_ = allowGroupChange
+	_ = patch.GroupID
 
 	nextConvert := existing.ConvertResult
 	if strings.TrimSpace(patch.ConvertResult) != "" {

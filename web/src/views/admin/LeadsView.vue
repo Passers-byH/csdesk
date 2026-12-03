@@ -133,20 +133,23 @@ function setPageSize(size: LeadPageSize) {
   void load()
 }
 
-function toLocalInput(ts?: number) {
+function toDateInput(ts?: number) {
   if (!ts) return ''
   const d = new Date(ts)
   const pad = (n: number) => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
 }
 
-function fromLocalInput(v: string) {
+function fromDateInput(v: string) {
   if (!v.trim()) return 0
-  const t = new Date(v).getTime()
+  // yyyy-MM-dd → local midnight
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v.trim())
+  if (!m) return 0
+  const t = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])).getTime()
   return Number.isFinite(t) ? t : 0
 }
 
-function openEdit(s: LeadUser) {
+function selectLead(s: LeadUser) {
   editing.value = s
   form.value = {
     name: s.name || '',
@@ -155,8 +158,8 @@ function openEdit(s: LeadUser) {
     groupId: s.groupId || '',
     convertResult: s.convertResult || 'pending',
     convertNote: s.convertNote || '',
-    signedAtLocal: toLocalInput(s.signedAt),
-    endedAtLocal: toLocalInput(s.endedAt),
+    signedAtLocal: toDateInput(s.signedAt),
+    endedAtLocal: toDateInput(s.endedAt),
     periodAmount: s.periodAmount ? String(s.periodAmount) : '',
     deposit: s.deposit ? String(s.deposit) : '',
   }
@@ -164,7 +167,7 @@ function openEdit(s: LeadUser) {
   confirmOpen.value = false
 }
 
-function closeEdit() {
+function closeDetail() {
   editing.value = null
   confirmOpen.value = false
 }
@@ -176,22 +179,16 @@ function buildPayload(confirm: boolean) {
   if (!Number.isFinite(periodAmount) || !Number.isFinite(deposit)) {
     throw new Error('金额格式不正确')
   }
-  const payload: Parameters<typeof api.updateLeadUser>[1] = {
-    name: form.value.name.trim(),
-    phone: form.value.phone.trim(),
-    address: form.value.address.trim(),
+  // 仅提交转化字段；姓名/手机/地址等留资信息只读
+  return {
     convertResult: form.value.convertResult,
     convertNote: form.value.convertNote.trim(),
-    signedAt: fromLocalInput(form.value.signedAtLocal),
-    endedAt: fromLocalInput(form.value.endedAtLocal),
+    signedAt: fromDateInput(form.value.signedAtLocal),
+    endedAt: fromDateInput(form.value.endedAtLocal),
     periodAmount,
     deposit,
     confirm,
-  }
-  if (auth.user?.role === 'admin' && form.value.groupId.trim()) {
-    payload.groupId = form.value.groupId.trim()
-  }
-  return payload
+  } satisfies Parameters<typeof api.updateLeadUser>[1]
 }
 
 function requestSave() {
@@ -219,9 +216,8 @@ async function saveLead(confirm: boolean) {
     const updated = await api.updateLeadUser(editing.value.id, payload)
     const idx = leads.value.findIndex((s) => s.id === updated.id)
     if (idx >= 0) leads.value[idx] = updated
-    notice.value = confirm ? '转化结果已确认更新' : '留资已更新'
-    editing.value = updated
-    openEdit(updated)
+    notice.value = confirm ? '转化结果已确认更新' : '转化信息已更新'
+    selectLead(updated)
     confirmOpen.value = false
   } catch (e) {
     error.value = e instanceof Error ? e.message : '保存失败'
@@ -337,58 +333,47 @@ onMounted(async () => {
     <p v-if="notice" class="notice">{{ notice }}</p>
 
     <div class="grid">
-      <section class="panel list">
-        <h3>
-          留资列表
-          {{ total ? `${(page - 1) * pageSize + 1}–${Math.min(page * pageSize, total)} / ${total}` : '0' }}
-          {{ loading ? ' · 加载中' : '' }}
-        </h3>
-        <article
-          v-for="s in leads"
-          :key="s.id"
-          class="row-card"
-          :class="{ active: editing?.id === s.id }"
-        >
-          <div class="top">
-            <div>
-              <strong>{{ s.name || '未留名' }}</strong>
-              <span
-                class="chip convert"
-                :class="s.convertResult || 'pending'"
-              >
-                {{ convertLabel[s.convertResult || 'pending'] || s.convertResult }}
-              </span>
-              <span v-if="s.stage" class="chip">{{ stageLabel[s.stage] || s.stage }}</span>
-              <span class="chip" :class="{ ok: completeness(s) === 3, warn: completeness(s) < 3 }">
-                留资 {{ completeness(s) }}/3
-              </span>
+      <div class="list-col">
+        <section class="panel list">
+          <h3>
+            留资列表
+            {{ total ? `${(page - 1) * pageSize + 1}–${Math.min(page * pageSize, total)} / ${total}` : '0' }}
+            {{ loading ? ' · 加载中' : '' }}
+          </h3>
+          <article
+            v-for="s in leads"
+            :key="s.id"
+            class="row-card"
+            :class="{ active: editing?.id === s.id }"
+            role="button"
+            tabindex="0"
+            @click="selectLead(s)"
+            @keydown.enter.prevent="selectLead(s)"
+          >
+            <div class="top">
+              <div>
+                <strong>{{ s.name || '未留名' }}</strong>
+                <span class="chip convert" :class="s.convertResult || 'pending'">
+                  {{ convertLabel[s.convertResult || 'pending'] || s.convertResult }}
+                </span>
+                <span v-if="s.stage" class="chip">{{ stageLabel[s.stage] || s.stage }}</span>
+                <span class="chip" :class="{ ok: completeness(s) === 3, warn: completeness(s) < 3 }">
+                  留资 {{ completeness(s) }}/3
+                </span>
+              </div>
+              <span class="time">{{ formatTime(s.updatedAt) }}</span>
             </div>
-            <span class="time">{{ formatTime(s.updatedAt) }}</span>
-          </div>
-          <p>
-            <template v-if="s.phone">{{ s.phone }} · </template>
-            <template v-if="s.address">{{ s.address }} · </template>
-            <template v-if="s.periodAmount">每期 ¥{{ s.periodAmount }} · </template>
-            <template v-if="s.deposit">押金 ¥{{ s.deposit }} · </template>
-            分组 {{ s.groupId || '—' }}
-            <template v-if="s.csName"> · 接待 {{ s.csName }}</template>
-          </p>
-          <p v-if="s.userLat || s.userLng" class="meta">
-            坐标 {{ s.userLat }}, {{ s.userLng }}
-          </p>
-          <div class="actions">
-            <button class="btn btn-ghost" type="button" @click="openEdit(s)">编辑</button>
-            <button
-              class="btn btn-ghost"
-              type="button"
-              :disabled="!s.sessionId"
-              @click="goDesk(s)"
-            >
-              去接待台
-            </button>
-          </div>
-        </article>
-        <p v-if="!leads.length && !loading" class="empty">暂无留资用户</p>
+            <p>
+              <template v-if="s.phone">{{ s.phone }} · </template>
+              <template v-if="s.address">{{ s.address }} · </template>
+              <template v-if="s.periodAmount">每期 ¥{{ s.periodAmount }} · </template>
+              <template v-if="s.deposit">押金 ¥{{ s.deposit }} · </template>
+              分组 {{ s.groupId || '—' }}
+              <template v-if="s.csName"> · 接待 {{ s.csName }}</template>
+            </p>
+          </article>
+          <p v-if="!leads.length && !loading" class="empty">暂无留资用户</p>
+        </section>
 
         <footer class="pager">
           <div class="sizes">
@@ -428,30 +413,25 @@ onMounted(async () => {
             </button>
           </div>
         </footer>
-      </section>
+      </div>
 
-      <section class="panel">
-        <h3>{{ editing ? '编辑留资 / 转化' : '留资详情' }}</h3>
+      <section class="panel" lang="zh-CN">
+        <h3>{{ editing ? '转化登记' : '留资详情' }}</h3>
         <template v-if="editing">
-          <form class="form" @submit.prevent="requestSave">
-            <label>
-              姓名
-              <input v-model="form.name" class="field" />
-            </label>
-            <label>
-              手机号
-              <input v-model="form.phone" class="field" />
-            </label>
-            <label>
-              地址
-              <input v-model="form.address" class="field" />
-            </label>
-            <label v-if="auth.user?.role === 'admin'">
-              所属客服组
-              <input v-model="form.groupId" class="field" placeholder="如 billing / product" />
-            </label>
-            <div v-else class="kv"><span>所属客服组</span><strong>{{ editing.groupId || '—' }}</strong></div>
+          <div class="readonly-block">
+            <div class="kv"><span>姓名</span><strong>{{ editing.name || '—' }}</strong></div>
+            <div class="kv"><span>手机号</span><strong>{{ editing.phone || '—' }}</strong></div>
+            <div class="kv"><span>地址</span><strong>{{ editing.address || '—' }}</strong></div>
+            <div class="kv"><span>所属客服组</span><strong>{{ editing.groupId || '—' }}</strong></div>
+            <div class="kv"><span>IP</span><strong>{{ editing.clientIp || '—' }}</strong></div>
+            <div class="kv">
+              <span>关联会话</span>
+              <strong>{{ editing.sessionId ? editing.sessionId.slice(0, 8) + '…' : '—' }}</strong>
+            </div>
+            <p class="hint">以上为用户留资信息，不可修改。</p>
+          </div>
 
+          <form class="form" @submit.prevent="requestSave">
             <h4 class="section-title">转化结果（手动）</h4>
             <label>
               转化结果
@@ -463,15 +443,32 @@ onMounted(async () => {
             </label>
             <label>
               转化备注
-              <textarea v-model="form.convertNote" class="field area" rows="3" placeholder="跟进说明、签约说明等" />
+              <textarea
+                v-model="form.convertNote"
+                class="field area"
+                rows="3"
+                placeholder="跟进说明、签约说明等"
+              />
             </label>
             <label>
               签约时间
-              <input v-model="form.signedAtLocal" class="field" type="datetime-local" />
+              <input
+                v-model="form.signedAtLocal"
+                class="field"
+                type="date"
+                lang="zh-CN"
+                placeholder="yyyy-MM-dd"
+              />
             </label>
             <label>
               结束时间
-              <input v-model="form.endedAtLocal" class="field" type="datetime-local" />
+              <input
+                v-model="form.endedAtLocal"
+                class="field"
+                type="date"
+                lang="zh-CN"
+                placeholder="yyyy-MM-dd"
+              />
             </label>
             <div class="money-row">
               <label>
@@ -487,21 +484,23 @@ onMounted(async () => {
               <span>上次转化确认</span>
               <strong>{{ formatTime(editing.convertAt) }} · {{ editing.convertBy || '—' }}</strong>
             </div>
-
-            <div class="kv"><span>IP</span><strong>{{ editing.clientIp || '—' }}</strong></div>
-            <div class="kv">
-              <span>关联会话</span>
-              <strong>{{ editing.sessionId ? editing.sessionId.slice(0, 8) + '…' : '—' }}</strong>
-            </div>
             <div class="actions">
               <button class="btn btn-primary" type="submit" :disabled="saving">
-                {{ saving ? '保存中…' : '保存' }}
+                {{ saving ? '保存中…' : '保存转化' }}
               </button>
-              <button class="btn btn-ghost" type="button" @click="closeEdit">取消</button>
+              <button
+                class="btn btn-ghost"
+                type="button"
+                :disabled="!editing.sessionId"
+                @click="goDesk(editing)"
+              >
+                去接待台
+              </button>
+              <button class="btn btn-ghost" type="button" @click="closeDetail">关闭</button>
             </div>
           </form>
         </template>
-        <p v-else class="empty">选择左侧留资用户查看或编辑。</p>
+        <p v-else class="empty">点击左侧列表查看详情并登记转化。</p>
       </section>
     </div>
 
@@ -620,6 +619,14 @@ onMounted(async () => {
   display: grid;
   grid-template-columns: minmax(0, 1.2fr) minmax(0, 0.8fr);
   gap: 0.85rem;
+  align-items: start;
+}
+
+.list-col {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  min-width: 0;
 }
 
 .panel {
@@ -638,14 +645,17 @@ onMounted(async () => {
 .list {
   max-height: 70vh;
   overflow: auto;
-  display: flex;
-  flex-direction: column;
 }
 
 .row-card {
   padding: 0.7rem 0.75rem;
   border: 1px solid transparent;
   border-bottom: 1px solid var(--line);
+  cursor: pointer;
+}
+
+.row-card:hover {
+  background: color-mix(in srgb, var(--accent) 5%, transparent);
 }
 
 .row-card.active {
@@ -785,14 +795,24 @@ onMounted(async () => {
 }
 
 .pager {
-  margin-top: auto;
-  padding-top: 0.75rem;
   display: flex;
   flex-wrap: wrap;
   gap: 0.65rem;
   justify-content: space-between;
   align-items: center;
-  border-top: 1px solid var(--line);
+  padding: 0.65rem 0.75rem;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--panel) 92%, transparent);
+}
+
+.readonly-block {
+  margin-bottom: 0.85rem;
+}
+
+.readonly-block .hint {
+  margin: 0.55rem 0 0;
+  color: var(--muted);
+  font-size: 0.82rem;
 }
 
 .sizes,

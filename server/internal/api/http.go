@@ -273,17 +273,7 @@ func (s *Server) handleLeadItem(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, code, map[string]string{"error": err.Error()})
 			return
 		}
-		// Mirror contact edits onto the linked session (without re-upsert side effects).
-		if updated.SessionID != "" {
-			_, _ = s.Store.UpdateSession(updated.SessionID, func(sess *store.Session) {
-				sess.LeadName = updated.Name
-				sess.Phone = updated.Phone
-				sess.Address = updated.Address
-				if updated.Name != "" && (sess.UserName == "" || sess.UserName == "访客") {
-					sess.UserName = updated.Name
-				}
-			})
-		}
+		// 留资联系信息只读，后台仅更新转化字段，不再回写 session 姓名/手机/地址。
 		writeJSON(w, 200, updated)
 	default:
 		writeJSON(w, 405, map[string]string{"error": "method not allowed"})
