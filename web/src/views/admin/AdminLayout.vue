@@ -56,6 +56,14 @@ const nav = computed(() => {
       roles: ['cs', 'admin'],
     },
     {
+      to: '/admin/leads',
+      name: 'leads',
+      label: '留资用户',
+      desc: '线索管理',
+      badge: null as number | null,
+      roles: ['cs', 'admin'],
+    },
+    {
       to: '/admin/roles',
       name: 'roles',
       label: '角色分组',

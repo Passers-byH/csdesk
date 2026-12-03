@@ -69,6 +69,21 @@ export const api = {
     req<AppUser>(`/api/users/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),
   deleteUser: (id: string) => req<{ ok: boolean }>(`/api/users/${id}`, { method: 'DELETE' }),
   sessions: () => req<Session[]>('/api/sessions'),
+  leads: () => req<Session[]>('/api/leads'),
+  updateLeadAsStaff: (
+    sessionId: string,
+    payload: {
+      leadName?: string
+      phone?: string
+      address?: string
+      userLat?: number
+      userLng?: number
+    },
+  ) =>
+    req<Session>(`/api/sessions/${sessionId}/lead`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   session: (id: string) => req<{ session: Session; messages: ChatMessage[] }>(`/api/sessions/${id}`),
   assign: (sessionId: string, csId: string) =>
     req<Session>(`/api/sessions/${sessionId}/assign`, {

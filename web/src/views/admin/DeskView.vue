@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { api } from '../../lib/api'
 import type { RagHit } from '../../lib/types'
 import { useDeskStore } from '../../stores/desk'
 
 defineOptions({ name: 'DeskView' })
 
+const route = useRoute()
 const desk = useDeskStore()
 const draft = ref('')
 const listEl = ref<HTMLElement | null>(null)
@@ -219,8 +221,17 @@ function preview(id: string, fallback: string) {
   return text.length > 36 ? text.slice(0, 36) + '…' : text
 }
 
-onMounted(() => {
+onMounted(async () => {
   if (desk.active) summaryDraft.value = desk.active.summary || ''
+  const sid = typeof route.query.session === 'string' ? route.query.session : ''
+  if (sid) {
+    try {
+      await desk.openSession(sid)
+      summaryDraft.value = desk.active?.summary || ''
+    } catch {
+      /* ignore missing session */
+    }
+  }
 })
 </script>
 

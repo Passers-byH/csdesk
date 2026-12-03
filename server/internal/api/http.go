@@ -57,6 +57,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/users/", s.handleUserItem)
 	mux.HandleFunc("/api/sessions", s.handleSessions)
 	mux.HandleFunc("/api/sessions/", s.handleSessionSub)
+	mux.HandleFunc("/api/leads", s.handleLeads)
 	mux.HandleFunc("/api/cs", s.handleCS)
 	mux.HandleFunc("/api/cs/groups", s.handleCSGroups)
 	mux.HandleFunc("/api/cs/groups/", s.handleCSGroupItem)
@@ -136,6 +137,29 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	if s.Bus != nil {
 		out["gatewayId"] = s.Bus.GatewayID
 		out["redis"] = true
+	}
+	writeJSON(w, 200, out)
+}
+
+func (s *Server) handleLeads(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, 405, map[string]string{"error": "method not allowed"})
+		return
+	}
+	claims, ok := s.requireAuth(w, r, "admin", "cs")
+	if !ok {
+		return
+	}
+	all := s.filterSessionsForViewer(s.Store.ListSessions(), claims)
+	out := make([]store.Session, 0)
+	for _, sess := range all {
+		if strings.TrimSpace(sess.Phone) == "" &&
+			strings.TrimSpace(sess.LeadName) == "" &&
+			strings.TrimSpace(sess.Address) == "" &&
+			strings.TrimSpace(sess.ClientIP) == "" {
+			continue
+		}
+		out = append(out, sess)
 	}
 	writeJSON(w, 200, out)
 }

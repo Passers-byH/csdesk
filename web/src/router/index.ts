@@ -41,6 +41,12 @@ const router = createRouter({
           meta: { title: '总览', requiresAuth: true, roles: ['cs', 'admin'] },
         },
         {
+          path: 'leads',
+          name: 'leads',
+          component: () => import('../views/admin/LeadsView.vue'),
+          meta: { title: '留资用户', requiresAuth: true, roles: ['cs', 'admin'] },
+        },
+        {
           path: 'roles',
           name: 'roles',
           component: () => import('../views/admin/RolesView.vue'),
