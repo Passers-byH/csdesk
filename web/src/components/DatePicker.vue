@@ -217,8 +217,10 @@ onBeforeUnmount(() => {
   z-index: 40;
 }
 
+/* 触发器沿用全局/页面 .field，这里只补按钮布局 */
 .dp-trigger {
   width: 100%;
+  min-width: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -226,6 +228,7 @@ onBeforeUnmount(() => {
   text-align: left;
   cursor: pointer;
   font: inherit;
+  appearance: none;
 }
 
 .dp-trigger .muted {
@@ -235,19 +238,9 @@ onBeforeUnmount(() => {
 .caret {
   color: var(--muted);
   font-size: 0.75rem;
+  flex-shrink: 0;
 }
 
-/* 输入框：跟全局 .field 一致，不用纯白 */
-.field {
-  min-width: 0;
-  padding: 0.45rem 0.65rem;
-  border: 1px solid var(--line);
-  background: rgba(255, 250, 243, 0.9);
-  color: var(--ink);
-  border-radius: 14px;
-}
-
-.field:focus,
 .dp-trigger:focus-visible {
   border-color: var(--ink-soft);
   box-shadow: 0 0 0 3px rgba(26, 90, 107, 0.15);

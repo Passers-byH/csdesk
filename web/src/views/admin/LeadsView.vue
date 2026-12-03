@@ -691,10 +691,20 @@ onMounted(async () => {
 
 .field {
   min-width: 12rem;
-  padding: 0.45rem 0.65rem;
+  /* 与全局 .field 一致：纸色底、圆角、内边距 */
+  width: auto;
   border: 1px solid var(--line);
-  background: var(--panel);
+  background: rgba(255, 250, 243, 0.9);
+  border-radius: 14px;
+  padding: 0.75rem 0.9rem;
   color: var(--ink);
+  outline: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.field:focus {
+  border-color: var(--ink-soft);
+  box-shadow: 0 0 0 3px rgba(26, 90, 107, 0.15);
 }
 
 .field.select {
