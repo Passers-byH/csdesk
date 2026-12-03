@@ -13,13 +13,20 @@ import (
 )
 
 type Server struct {
-	cfg   Config
-	store *Store
-	rdb   *redis.Client
+	resolver *Resolver
+	store    *Store
+	rdb      *redis.Client
 }
 
-func NewServer(cfg Config, store *Store, rdb *redis.Client) *Server {
-	return &Server{cfg: cfg, store: store, rdb: rdb}
+func NewServer(resolver *Resolver, store *Store, rdb *redis.Client) *Server {
+	return &Server{resolver: resolver, store: store, rdb: rdb}
+}
+
+func (s *Server) cfg() Config {
+	if s.resolver == nil {
+		return Config{Dim: 1536, UpstreamModel: "text-embedding-v2"}
+	}
+	return s.resolver.Current()
 }
 
 func (s *Server) Handler() http.Handler {
@@ -55,20 +62,26 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
+	cfg := s.cfg()
 	total, embedded, _ := s.store.Counts(ctx)
-	upstream := "local"
-	if s.cfg.UpstreamKey != "" {
-		upstream = s.cfg.UpstreamBase
+	upstream := cfg.UpstreamBase
+	if cfg.UpstreamKey == "" {
+		if cfg.AllowLocal {
+			upstream = "local"
+		} else {
+			upstream = "unconfigured"
+		}
 	}
 	writeJSON(w, 200, map[string]any{
 		"ok":       true,
 		"service":  "embed-middleware",
 		"lang":     "go",
+		"via":      "third-party-middleware",
 		"upstream": upstream,
-		"model":    s.cfg.ModelName(),
-		"dim":      s.cfg.Dim,
-		"ready":    s.cfg.Ready(),
-		"mode":     s.cfg.Mode(),
+		"model":    cfg.ModelName(),
+		"dim":      cfg.Dim,
+		"ready":    cfg.Ready(),
+		"mode":     cfg.Mode(),
 		"vectors":  map[string]int{"total": total, "embedded": embedded},
 	})
 }
@@ -103,9 +116,10 @@ func (s *Server) handleEmbeddings(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]string{"error": "empty input"})
 		return
 	}
+	cfg := s.cfg()
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
-	vecs, err := s.cfg.EmbedTexts(ctx, texts)
+	vecs, err := cfg.EmbedTexts(ctx, texts)
 	if err != nil {
 		writeJSON(w, 502, map[string]string{"error": err.Error()})
 		return
@@ -120,7 +134,7 @@ func (s *Server) handleEmbeddings(w http.ResponseWriter, r *http.Request) {
 	}
 	model := body.Model
 	if model == "" {
-		model = s.cfg.ModelName()
+		model = cfg.ModelName()
 	}
 	writeJSON(w, 200, map[string]any{
 		"object": "list",
@@ -139,12 +153,13 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]string{"error": "doc_id required"})
 		return
 	}
-	if err := s.indexDoc(r.Context(), doc); err != nil {
+	cfg := s.cfg()
+	if err := s.indexDoc(r.Context(), cfg, doc); err != nil {
 		writeJSON(w, 502, map[string]string{"error": err.Error()})
 		return
 	}
 	writeJSON(w, 200, map[string]any{
-		"ok": true, "doc_id": doc.ID, "model": s.cfg.ModelName(), "dim": s.cfg.Dim,
+		"ok": true, "doc_id": doc.ID, "model": cfg.ModelName(), "dim": cfg.Dim,
 	})
 }
 
@@ -181,9 +196,10 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]string{"error": "invalid json"})
 		return
 	}
+	cfg := s.cfg()
 	q := strings.TrimSpace(body.Query)
 	if q == "" {
-		writeJSON(w, 200, map[string]any{"hits": []Hit{}, "model": s.cfg.ModelName()})
+		writeJSON(w, 200, map[string]any{"hits": []Hit{}, "model": cfg.ModelName()})
 		return
 	}
 	topK := body.TopK
@@ -195,7 +211,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
-	vecs, err := s.cfg.EmbedTexts(ctx, []string{q})
+	vecs, err := cfg.EmbedTexts(ctx, []string{q})
 	if err != nil {
 		writeJSON(w, 502, map[string]string{"error": err.Error()})
 		return
@@ -205,7 +221,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return
 	}
-	writeJSON(w, 200, map[string]any{"hits": hits, "model": s.cfg.ModelName()})
+	writeJSON(w, 200, map[string]any{"hits": hits, "model": cfg.ModelName()})
 }
 
 func (s *Server) handleReindex(w http.ResponseWriter, r *http.Request) {
@@ -213,10 +229,13 @@ func (s *Server) handleReindex(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 405, map[string]string{"error": "method not allowed"})
 		return
 	}
+	if s.resolver != nil {
+		s.resolver.Invalidate()
+	}
 	writeJSON(w, 200, s.reindex(r.Context()))
 }
 
-func (s *Server) indexDoc(ctx context.Context, doc Doc) error {
+func (s *Server) indexDoc(ctx context.Context, cfg Config, doc Doc) error {
 	parts := []string{}
 	if strings.TrimSpace(doc.Title) != "" {
 		parts = append(parts, doc.Title)
@@ -228,14 +247,15 @@ func (s *Server) indexDoc(ctx context.Context, doc Doc) error {
 		parts = append(parts, strings.Join(doc.Tags, " "))
 	}
 	text := strings.Join(parts, "\n")
-	vecs, err := s.cfg.EmbedTexts(ctx, []string{text})
+	vecs, err := cfg.EmbedTexts(ctx, []string{text})
 	if err != nil {
 		return err
 	}
-	return s.store.Index(ctx, doc, vecs[0])
+	return s.store.Index(ctx, doc, vecs[0], cfg.ModelName())
 }
 
 func (s *Server) reindex(ctx context.Context) map[string]any {
+	cfg := s.cfg()
 	docs, err := s.store.ListEnabledDocs(ctx)
 	if err != nil {
 		return map[string]any{"ok": 0, "failed": 0, "errors": []string{err.Error()}}
@@ -243,7 +263,7 @@ func (s *Server) reindex(ctx context.Context) map[string]any {
 	ok, failed := 0, 0
 	var errors []string
 	for _, d := range docs {
-		if err := s.indexDoc(ctx, d); err != nil {
+		if err := s.indexDoc(ctx, cfg, d); err != nil {
 			failed++
 			if len(errors) < 8 {
 				title := d.Title
@@ -295,13 +315,20 @@ func (s *Server) StartRedisWorker(ctx context.Context) {
 			}
 			action, _ := job["action"].(string)
 			switch action {
+			case "reload":
+				if s.resolver != nil {
+					s.resolver.Invalidate()
+				}
 			case "reindex":
+				if s.resolver != nil {
+					s.resolver.Invalidate()
+				}
 				_ = s.reindex(context.Background())
 			case "index":
 				raw, _ := json.Marshal(job["doc"])
 				var doc Doc
 				if json.Unmarshal(raw, &doc) == nil && doc.ID != "" {
-					_ = s.indexDoc(context.Background(), doc)
+					_ = s.indexDoc(context.Background(), s.cfg(), doc)
 				}
 			case "delete":
 				if id, ok := job["doc_id"].(string); ok && id != "" {

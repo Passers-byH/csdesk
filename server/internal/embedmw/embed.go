@@ -42,10 +42,11 @@ func LoadConfig() Config {
 	if model == "" {
 		model = "text-embedding-v2"
 	}
-	allowLocal := true
+	// Local hashing is opt-in only. Production path is always third-party upstream via this middleware.
+	allowLocal := false
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("EMBED_ALLOW_LOCAL"))) {
-	case "0", "false", "off":
-		allowLocal = false
+	case "1", "true", "on", "yes":
+		allowLocal = true
 	}
 	return Config{
 		UpstreamBase:  strings.TrimRight(base, "/"),
@@ -60,14 +61,20 @@ func (c Config) ModelName() string {
 	if c.UpstreamKey != "" {
 		return c.UpstreamModel
 	}
-	return "local-hashing-v1"
+	if c.AllowLocal {
+		return "local-hashing-v1"
+	}
+	return c.UpstreamModel
 }
 
 func (c Config) Mode() string {
 	if c.UpstreamKey != "" {
 		return "upstream"
 	}
-	return "local"
+	if c.AllowLocal {
+		return "local"
+	}
+	return "unconfigured"
 }
 
 func (c Config) Ready() bool {
@@ -177,7 +184,7 @@ func (c Config) EmbedTexts(ctx context.Context, texts []string) ([][]float32, er
 	}
 	if c.UpstreamKey == "" {
 		if !c.AllowLocal {
-			return nil, fmt.Errorf("EMBED_UPSTREAM_KEY / LLM_API_KEY not configured")
+			return nil, fmt.Errorf("第三方 Embedding 上游未配置：请在后台填写向量 API Key，或设置 EMBED_UPSTREAM_KEY")
 		}
 		out := make([][]float32, len(texts))
 		for i, t := range texts {
@@ -220,7 +227,6 @@ func (c Config) EmbedTexts(ctx context.Context, texts []string) ([][]float32, er
 	if len(out.Data) == 0 {
 		return nil, fmt.Errorf("upstream empty")
 	}
-	// sort by index
 	vecs := make([][]float32, len(texts))
 	for _, row := range out.Data {
 		if row.Index < 0 || row.Index >= len(vecs) {

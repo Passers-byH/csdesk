@@ -7,9 +7,9 @@
 - **Redis 多服务路由**：Gateway / Agent-Worker / Embed-Middleware 通过 Redis 队列与 outbox 解耦
 - **gnet WebSocket 网关**（`:3856`）：用户 / 坐席长连接；连接路由登记在 Redis
 - **智能助手 Worker**：客户提问入 `csdesk:agent:jobs`，由独立 worker 调用 RAG + 大模型
-- **Embedding 中间件**（`:3861`，**Go**）：独立向量服务，结果写入 **pgvector**（`kb_vectors`）；无上游密钥时回落本地 hashing
-- **RAG 知识库**：关键词 + pgvector 混合检索
-- **大模型接入**：通义千问 Qwen / DeepSeek；后台可配置密钥
+- **Embedding 中间件**（`:3861`，**Go**）：**所有对话模型统一**经此第三方服务做向量计算，写入 **pgvector**（`kb_vectors`）
+- **RAG 知识库**：关键词 + pgvector 混合检索（向量路径不直连对话厂商）
+- **大模型接入**：通义千问 Qwen / DeepSeek；对话与向量配置分离
 - **账号体系**：后台登录；**H5 访客入口免登录**
 - **Vue 后台**：总览、接待台、知识库、用户管理、大模型配置
 
@@ -63,9 +63,10 @@ make stack
 export DATABASE_URL='postgres://csdesk:csdesk@127.0.0.1:5432/csdesk?sslmode=disable'
 export REDIS_URL=redis://127.0.0.1:6379/0
 export EMBED_MIDDLEWARE_URL=http://127.0.0.1:3861
-# Embed 中间件上游（默认千问）
+# 第三方 Embedding 中间件上游（与对话模型无关；也可在后台「向量上游」配置）
 # export EMBED_UPSTREAM_KEY=sk-...
 # export EMBED_UPSTREAM_BASE=https://dashscope.aliyuncs.com/compatible-mode/v1
+# 仅离线调试可开本地 hashing：EMBED_ALLOW_LOCAL=1
 # 对话模型（后台也可配）
 # export LLM_PROVIDER=qwen   # 或 deepseek
 # export LLM_API_KEY=sk-...
@@ -75,8 +76,9 @@ export EMBED_MIDDLEWARE_URL=http://127.0.0.1:3861
 
 | 厂商 | 对话 | 向量 |
 |------|------|------|
-| 通义千问 | `qwen-plus` 等 | `text-embedding-v2`（1536 维） |
-| DeepSeek | `deepseek-chat` | 无官方向量；可另配千问 Embedding |
+| 通义千问 | `qwen-plus` 等 | **一律**经 Embed Middleware → 默认 `text-embedding-v2` |
+| DeepSeek | `deepseek-chat` | **一律**经 Embed Middleware（不上 DeepSeek） |
+| 自定义 | 任意兼容 `/v1` | **一律**经 Embed Middleware |
 
 ## 快速开始
 

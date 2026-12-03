@@ -33,10 +33,16 @@ type Hit struct {
 }
 
 type EmbedStatus struct {
-	Total     int  `json:"total"`
-	Embedded  int  `json:"embedded"`
-	Pending   int  `json:"pending"`
-	LLMReady  bool `json:"llmReady"`
+	Total     int    `json:"total"`
+	Embedded  int    `json:"embedded"`
+	Pending   int    `json:"pending"`
+	LLMReady  bool   `json:"llmReady"` // middleware ready (kept for UI compatibility)
+	Ready     bool   `json:"ready"`
+	Mode      string `json:"mode"`
+	Model     string `json:"model"`
+	Upstream  string `json:"upstream"`
+	Via       string `json:"via"`
+	BaseURL   string `json:"baseUrl"`
 }
 
 func NewEngine(pool *pgxpool.Pool, embed *embedclient.Client) *Engine {
@@ -248,18 +254,29 @@ func (e *Engine) EmbedStatus() EmbedStatus {
 			(SELECT COUNT(*) FROM knowledge_docs),
 			(SELECT COUNT(*) FROM kb_vectors WHERE embedding IS NOT NULL)
 	`).Scan(&total, &embedded)
-	ready := false
-	if e.embed != nil {
-		rctx, rcancel := context.WithTimeout(context.Background(), 2*time.Second)
-		ready = e.embed.Ready(rctx)
-		rcancel()
-	}
-	return EmbedStatus{
+	st := EmbedStatus{
 		Total:    total,
 		Embedded: embedded,
 		Pending:  total - embedded,
-		LLMReady: ready,
+		Via:      "third-party-middleware",
 	}
+	if e.embed != nil {
+		st.BaseURL = e.embed.BaseURL()
+		rctx, rcancel := context.WithTimeout(context.Background(), 2*time.Second)
+		h, err := e.embed.Health(rctx)
+		rcancel()
+		if err == nil {
+			st.Ready = h.OK && h.Ready
+			st.LLMReady = st.Ready
+			st.Mode = h.Mode
+			st.Model = h.Model
+			st.Upstream = h.Upstream
+			if h.Via != "" {
+				st.Via = h.Via
+			}
+		}
+	}
+	return st
 }
 
 type ReindexResult struct {

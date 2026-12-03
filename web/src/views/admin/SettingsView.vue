@@ -33,9 +33,7 @@ const form = ref({
 })
 
 const activePreset = computed(() => presets.value.find((p) => p.id === form.value.provider))
-const showEmbedExtra = computed(
-  () => form.value.provider === 'deepseek' || form.value.provider === 'custom',
-)
+const embedReady = computed(() => !!(embed.value?.ready ?? embed.value?.llmReady))
 
 function applySettings(s: LLMSettings) {
   form.value = {
@@ -65,9 +63,10 @@ function applyPreset(id: string) {
   if (!p) return
   if (p.apiBase) form.value.apiBase = p.apiBase
   if (p.chatModel) form.value.chatModel = p.chatModel
-  if (p.embedModel) form.value.embedModel = p.embedModel
-  if (p.embedDim) form.value.embedDim = p.embedDim
-  form.value.embedApiBase = p.embedApiBase || ''
+  // Chat preset must not wipe independent third-party embedding settings.
+  if (!form.value.embedModel && p.embedModel) form.value.embedModel = p.embedModel
+  if (!form.value.embedDim && p.embedDim) form.value.embedDim = p.embedDim
+  if (!form.value.embedApiBase && p.embedApiBase) form.value.embedApiBase = p.embedApiBase
 }
 
 async function load() {
@@ -123,7 +122,9 @@ async function test() {
   notice.value = ''
   try {
     const res = await api.testLLM()
-    const extra = res.embedReady ? '；向量接口可用' : '；向量接口未就绪（可先对话，向量用千问）'
+    const extra = res.embedReady
+      ? '；第三方 Embedding 中间件可用'
+      : '；第三方 Embedding 中间件未就绪（请配置下方向量 API）'
     notice.value = `连通成功（${res.provider || form.value.provider} / ${res.chatModel || form.value.chatModel}）：${res.reply}${extra}`
   } catch (e) {
     error.value = e instanceof Error ? e.message : '测试失败'
@@ -236,38 +237,37 @@ onMounted(load)
     </section>
 
     <section class="panel">
-      <strong>向量检索（知识库 Embedding）</strong>
+      <strong>第三方 Embedding 中间件</strong>
       <p class="hint">
-        千问可用同一 DashScope Key；DeepSeek 无官方向量接口，请填写千问 Embedding Base / Key。
+        无论对话选用千问 / DeepSeek / 自定义，知识库向量一律经 Embedding 中间件（:3861）计算并写入
+        pgvector，不走对话模型接口。
       </p>
 
-      <template v-if="showEmbedExtra">
-        <label>
-          <span>向量 API Base</span>
-          <input
-            v-model="form.embedApiBase"
-            placeholder="https://dashscope.aliyuncs.com/compatible-mode/v1"
-            autocomplete="off"
-          />
-        </label>
-        <label>
-          <span>向量 API Key（千问）</span>
-          <input
-            v-model="form.embedApiKey"
-            type="password"
-            :placeholder="
-              form.hasEmbedApiKey
-                ? `已配置 ${form.embedApiKeyMasked}（留空则保留）`
-                : '可与对话 Key 不同；留空则尝试复用对话 Key'
-            "
-            autocomplete="new-password"
-          />
-        </label>
-        <label v-if="form.hasEmbedApiKey" class="inline">
-          <input v-model="form.clearEmbedApiKey" type="checkbox" />
-          <span>清除已保存的向量密钥</span>
-        </label>
-      </template>
+      <label>
+        <span>向量上游 API Base</span>
+        <input
+          v-model="form.embedApiBase"
+          placeholder="https://dashscope.aliyuncs.com/compatible-mode/v1"
+          autocomplete="off"
+        />
+      </label>
+      <label>
+        <span>向量上游 API Key</span>
+        <input
+          v-model="form.embedApiKey"
+          type="password"
+          :placeholder="
+            form.hasEmbedApiKey
+              ? `已配置 ${form.embedApiKeyMasked}（留空则保留）`
+              : '推荐单独配置；千问对话时可留空复用对话 Key'
+          "
+          autocomplete="new-password"
+        />
+      </label>
+      <label v-if="form.hasEmbedApiKey" class="inline">
+        <input v-model="form.clearEmbedApiKey" type="checkbox" />
+        <span>清除已保存的向量密钥</span>
+      </label>
 
       <div class="grid2">
         <label>
@@ -293,6 +293,10 @@ onMounted(load)
         <div>
           <strong>知识库向量化</strong>
           <p>
+            中间件
+            <b>{{ embedReady ? '就绪' : '未就绪' }}</b>
+            · {{ embed?.mode || '—' }} / {{ embed?.model || '—' }}
+            <br />
             已向量化
             <b>{{ embed?.embedded ?? '—' }}</b>
             /
@@ -303,7 +307,7 @@ onMounted(load)
         <button
           type="button"
           class="primary"
-          :disabled="reindexing || !form.enabled"
+          :disabled="reindexing || !embedReady"
           @click="reindex"
         >
           {{ reindexing ? '向量化中…' : '全量重建向量' }}

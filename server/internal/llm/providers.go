@@ -3,11 +3,15 @@ package llm
 import "strings"
 
 // Provider presets: OpenAI-compatible gateways for Qwen / DeepSeek.
+// Embedding is always independent and routed via embed-middleware (third-party).
 const (
 	ProviderQwen     = "qwen"
 	ProviderDeepSeek = "deepseek"
 	ProviderCustom   = "custom"
 )
+
+const defaultEmbedBase = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+const defaultEmbedModel = "text-embedding-v2"
 
 type ProviderPreset struct {
 	ID           string `json:"id"`
@@ -25,20 +29,22 @@ func Presets() []ProviderPreset {
 		{
 			ID: ProviderQwen, Label: "通义千问 Qwen",
 			APIBase: "https://dashscope.aliyuncs.com/compatible-mode/v1",
-			ChatModel: "qwen-plus", EmbedModel: "text-embedding-v2", EmbedDim: 1536,
-			Hint: "使用阿里云 DashScope 兼容模式。密钥为 DashScope API Key（sk-…）。对话与向量均可走千问。",
+			ChatModel: "qwen-plus", EmbedModel: defaultEmbedModel, EmbedDim: 1536,
+			EmbedAPIBase: defaultEmbedBase,
+			Hint: "对话走千问。知识库向量一律经第三方 Embedding 中间件（默认仍可用 DashScope text-embedding-v2）。",
 		},
 		{
 			ID: ProviderDeepSeek, Label: "DeepSeek",
 			APIBase: "https://api.deepseek.com/v1",
-			ChatModel: "deepseek-chat", EmbedModel: "text-embedding-v2", EmbedDim: 1536,
-			EmbedAPIBase: "https://dashscope.aliyuncs.com/compatible-mode/v1",
-			Hint: "对话走 DeepSeek；向量检索建议填千问 Embedding（下方「向量 API」可用同一或另一把 DashScope Key）。若不配向量，将回落关键词检索。",
+			ChatModel: "deepseek-chat", EmbedModel: defaultEmbedModel, EmbedDim: 1536,
+			EmbedAPIBase: defaultEmbedBase,
+			Hint: "对话走 DeepSeek。向量不走 DeepSeek，统一经第三方 Embedding 中间件（请配置向量 API Key）。",
 		},
 		{
 			ID: ProviderCustom, Label: "自定义兼容接口",
-			APIBase: "", ChatModel: "", EmbedModel: "", EmbedDim: 1536,
-			Hint: "任意 OpenAI 兼容 /v1 网关（仍可不使用 OpenAI 官方）。",
+			APIBase: "", ChatModel: "", EmbedModel: defaultEmbedModel, EmbedDim: 1536,
+			EmbedAPIBase: defaultEmbedBase,
+			Hint: "对话可接任意 OpenAI 兼容网关；向量仍固定走第三方 Embedding 中间件。",
 		},
 	}
 }
@@ -54,11 +60,6 @@ func ApplyPreset(provider string, in *Settings) {
 		if in.ChatModel == "" || strings.HasPrefix(in.ChatModel, "gpt-") || strings.HasPrefix(in.ChatModel, "deepseek-") {
 			in.ChatModel = "qwen-plus"
 		}
-		if in.EmbedModel == "" || strings.Contains(in.EmbedModel, "embedding-3") {
-			in.EmbedModel = "text-embedding-v2"
-		}
-		in.EmbedAPIBase = ""
-		in.EmbedDim = 1536
 	case ProviderDeepSeek:
 		if in.APIBase == "" || strings.Contains(in.APIBase, "openai.com") || strings.Contains(in.APIBase, "dashscope") {
 			in.APIBase = "https://api.deepseek.com/v1"
@@ -66,19 +67,23 @@ func ApplyPreset(provider string, in *Settings) {
 		if in.ChatModel == "" || strings.HasPrefix(in.ChatModel, "gpt-") || strings.HasPrefix(in.ChatModel, "qwen-") {
 			in.ChatModel = "deepseek-chat"
 		}
-		// DeepSeek has no public embedding API; default vector endpoint to Qwen.
-		if in.EmbedAPIBase == "" {
-			in.EmbedAPIBase = "https://dashscope.aliyuncs.com/compatible-mode/v1"
-		}
-		if in.EmbedModel == "" || strings.Contains(in.EmbedModel, "embedding-3") {
-			in.EmbedModel = "text-embedding-v2"
-		}
-		in.EmbedDim = 1536
 	default:
 		if in.Provider == "" {
 			in.Provider = ProviderCustom
 		}
 	}
+
+	// Embedding settings are independent of chat provider — never overwrite a saved embed base with "".
+	if in.EmbedAPIBase == "" || strings.Contains(strings.ToLower(in.EmbedAPIBase), "deepseek.com") {
+		in.EmbedAPIBase = defaultEmbedBase
+	}
+	if in.EmbedModel == "" || strings.Contains(in.EmbedModel, "embedding-3") {
+		in.EmbedModel = defaultEmbedModel
+	}
+	if in.EmbedDim <= 0 {
+		in.EmbedDim = 1536
+	}
+
 	in.APIBase = strings.TrimRight(strings.TrimSpace(in.APIBase), "/")
 	in.EmbedAPIBase = strings.TrimRight(strings.TrimSpace(in.EmbedAPIBase), "/")
 }

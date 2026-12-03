@@ -108,6 +108,12 @@ export interface EmbedStatus {
   embedded: number
   pending: number
   llmReady: boolean
+  ready?: boolean
+  mode?: string
+  model?: string
+  upstream?: string
+  via?: string
+  baseUrl?: string
 }
 
 export interface ReindexResult {

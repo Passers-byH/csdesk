@@ -1,8 +1,10 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/csdesk/im-server/internal/llm"
 )
@@ -67,6 +69,12 @@ func (s *Server) handleLLMSettings(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 500, map[string]string{"error": err.Error()})
 			return
 		}
+		// Notify embed-middleware to refresh third-party upstream from llm_settings.
+		if s.Bus != nil {
+			ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+			_ = s.Bus.EnqueueEmbed(ctx, map[string]any{"action": "reload"})
+			cancel()
+		}
 		writeJSON(w, 200, map[string]any{
 			"settings": out,
 			"presets":  llm.Presets(),
@@ -100,6 +108,7 @@ func (s *Server) handleLLMTest(w http.ResponseWriter, r *http.Request) {
 		"provider":   s.LLM.Settings().Provider,
 		"chatModel":  s.LLM.Settings().ChatModel,
 		"embedReady": s.LLM.EmbedReady(),
+		"embedVia":   "third-party-middleware",
 	})
 }
 

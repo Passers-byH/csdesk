@@ -28,6 +28,16 @@ type Hit struct {
 	Score    float64  `json:"score"`
 }
 
+type Health struct {
+	OK       bool   `json:"ok"`
+	Ready    bool   `json:"ready"`
+	Mode     string `json:"mode"`
+	Model    string `json:"model"`
+	Upstream string `json:"upstream"`
+	Via      string `json:"via"`
+	Dim      int    `json:"dim"`
+}
+
 func New() *Client {
 	base := strings.TrimSpace(os.Getenv("EMBED_MIDDLEWARE_URL"))
 	if base == "" {
@@ -39,22 +49,31 @@ func New() *Client {
 	}
 }
 
-func (c *Client) Ready(ctx context.Context) bool {
+func (c *Client) BaseURL() string { return c.base }
+
+func (c *Client) Health(ctx context.Context) (Health, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/health", nil)
 	if err != nil {
-		return false
+		return Health{}, err
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return false
+		return Health{}, err
 	}
 	defer resp.Body.Close()
-	var body struct {
-		Ready bool `json:"ready"`
-		OK    bool `json:"ok"`
+	var body Health
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		return Health{}, err
 	}
-	_ = json.NewDecoder(resp.Body).Decode(&body)
-	return resp.StatusCode < 300 && body.OK && body.Ready
+	if resp.StatusCode >= 300 {
+		return body, fmt.Errorf("embed health http %d", resp.StatusCode)
+	}
+	return body, nil
+}
+
+func (c *Client) Ready(ctx context.Context) bool {
+	h, err := c.Health(ctx)
+	return err == nil && h.OK && h.Ready
 }
 
 func (c *Client) Search(ctx context.Context, query string, topK int) ([]Hit, error) {

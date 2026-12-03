@@ -6,8 +6,11 @@ export REDIS_URL="${REDIS_URL:-redis://127.0.0.1:6379/0}"
 export EMBED_MIDDLEWARE_URL="${EMBED_MIDDLEWARE_URL:-http://127.0.0.1:3861}"
 export EMBED_UPSTREAM_BASE="${EMBED_UPSTREAM_BASE:-https://dashscope.aliyuncs.com/compatible-mode/v1}"
 export EMBED_UPSTREAM_MODEL="${EMBED_UPSTREAM_MODEL:-text-embedding-v2}"
-export EMBED_ALLOW_LOCAL="${EMBED_ALLOW_LOCAL:-1}"
-# EMBED_UPSTREAM_KEY / LLM_API_KEY should be set for real vectors
+# Production: leave EMBED_ALLOW_LOCAL unset/0 and configure vector upstream (admin or EMBED_UPSTREAM_KEY).
+# Offline demo without keys: EMBED_ALLOW_LOCAL=1
+export EMBED_ALLOW_LOCAL="${EMBED_ALLOW_LOCAL:-0}"
+# Prefer admin「向量上游」or:
+# EMBED_UPSTREAM_KEY=sk-...
 
 mkdir -p /tmp/csdesk-logs
 

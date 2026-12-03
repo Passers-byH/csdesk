@@ -18,7 +18,7 @@ redis-up:
 	redis-cli ping >/dev/null 2>&1 || redis-server --daemonize yes --port 6379
 
 embed:
-	cd server && DATABASE_URL="$(DATABASE_URL)" REDIS_URL="$(REDIS_URL)" EMBED_ALLOW_LOCAL=1 \
+	cd server && DATABASE_URL="$(DATABASE_URL)" REDIS_URL="$(REDIS_URL)" \
 		go run ./cmd/embed-middleware -http :3861
 
 gateway:

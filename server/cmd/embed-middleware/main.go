@@ -63,7 +63,9 @@ func main() {
 		pingCancel()
 	}
 
-	srv := embedmw.NewServer(cfg, store, rdb)
+	resolver := embedmw.NewResolver(pool, cfg)
+	live := resolver.Current()
+	srv := embedmw.NewServer(resolver, store, rdb)
 	runCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	srv.StartRedisWorker(runCtx)
@@ -76,7 +78,7 @@ func main() {
 		_ = httpSrv.Shutdown(shutdownCtx)
 	}()
 
-	log.Printf("embed-middleware (go) listening on %s mode=%s model=%s", *addr, cfg.Mode(), cfg.ModelName())
+	log.Printf("embed-middleware (go) listening on %s mode=%s model=%s via=third-party", *addr, live.Mode(), live.ModelName())
 	if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatalf("http: %v", err)
 	}

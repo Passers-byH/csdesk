@@ -162,10 +162,13 @@ func (s *SettingsStore) Save(in Settings, updateKey, updateEmbedKey bool) (Setti
 		in.ChatModel = "qwen-plus"
 	}
 	if in.EmbedModel == "" {
-		in.EmbedModel = "text-embedding-v2"
+		in.EmbedModel = defaultEmbedModel
 	}
 	if in.EmbedDim <= 0 {
 		in.EmbedDim = 1536
+	}
+	if in.EmbedAPIBase == "" || strings.Contains(strings.ToLower(in.EmbedAPIBase), "deepseek.com") {
+		in.EmbedAPIBase = defaultEmbedBase
 	}
 	if in.SystemPrompt == "" {
 		in.SystemPrompt = cur.SystemPrompt

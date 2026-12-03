@@ -64,13 +64,15 @@ func (s *Store) Counts(ctx context.Context) (total, embedded int, err error) {
 	return
 }
 
-func (s *Store) Index(ctx context.Context, doc Doc, vec []float32) error {
+func (s *Store) Index(ctx context.Context, doc Doc, vec []float32, model string) error {
 	if doc.Tags == nil {
 		doc.Tags = []string{}
 	}
+	if model == "" {
+		model = s.cfg.ModelName()
+	}
 	now := time.Now().UnixMilli()
 	lit := FormatVector(vec)
-	model := s.cfg.ModelName()
 	_, err := s.pool.Exec(ctx, `
 		INSERT INTO kb_vectors (doc_id, title, category, content, tags, embedding, model, updated_at)
 		VALUES ($1,$2,$3,$4,$5,$6::vector,$7,$8)
