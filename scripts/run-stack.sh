@@ -6,6 +6,7 @@ export REDIS_URL="${REDIS_URL:-redis://127.0.0.1:6379/0}"
 export EMBED_MIDDLEWARE_URL="${EMBED_MIDDLEWARE_URL:-http://127.0.0.1:3861}"
 export EMBED_UPSTREAM_BASE="${EMBED_UPSTREAM_BASE:-https://dashscope.aliyuncs.com/compatible-mode/v1}"
 export EMBED_UPSTREAM_MODEL="${EMBED_UPSTREAM_MODEL:-text-embedding-v2}"
+export EMBED_ALLOW_LOCAL="${EMBED_ALLOW_LOCAL:-1}"
 # EMBED_UPSTREAM_KEY / LLM_API_KEY should be set for real vectors
 
 mkdir -p /tmp/csdesk-logs
@@ -16,13 +17,18 @@ if ! redis-cli ping >/dev/null 2>&1; then
 fi
 
 echo "building go services..."
-(cd "$ROOT/server" && go build -o /tmp/csdesk-gateway ./cmd/gateway && go build -o /tmp/csdesk-agent-worker ./cmd/agent-worker && go build -o /tmp/csdesk-im ./cmd/server)
+(
+  cd "$ROOT/server"
+  go build -o /tmp/csdesk-gateway ./cmd/gateway
+  go build -o /tmp/csdesk-agent-worker ./cmd/agent-worker
+  go build -o /tmp/csdesk-embed-middleware ./cmd/embed-middleware
+  go build -o /tmp/csdesk-im ./cmd/server
+)
 
-echo "starting embed-middleware :3861"
+echo "starting embed-middleware (go) :3861"
 pkill -f 'uvicorn app:app' 2>/dev/null || true
-pkill -f 'services/embed-middleware' 2>/dev/null || true
-cd "$ROOT/services/embed-middleware"
-PYTHONPATH=. nohup python3 -m uvicorn app:app --host 127.0.0.1 --port 3861 > /tmp/csdesk-logs/embed.log 2>&1 &
+pkill -f '/tmp/csdesk-embed-middleware' 2>/dev/null || true
+nohup /tmp/csdesk-embed-middleware -http :3861 -db "$DATABASE_URL" > /tmp/csdesk-logs/embed.log 2>&1 &
 echo $! > /tmp/csdesk-logs/embed.pid
 sleep 1
 

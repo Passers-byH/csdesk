@@ -7,7 +7,7 @@
 - **Redis 多服务路由**：Gateway / Agent-Worker / Embed-Middleware 通过 Redis 队列与 outbox 解耦
 - **gnet WebSocket 网关**（`:3856`）：用户 / 坐席长连接；连接路由登记在 Redis
 - **智能助手 Worker**：客户提问入 `csdesk:agent:jobs`，由独立 worker 调用 RAG + 大模型
-- **Embedding 中间件**（`:3861`）：第三方向量计算服务，结果写入 **pgvector**（`kb_vectors`）
+- **Embedding 中间件**（`:3861`，**Go**）：独立向量服务，结果写入 **pgvector**（`kb_vectors`）；无上游密钥时回落本地 hashing
 - **RAG 知识库**：关键词 + pgvector 混合检索
 - **大模型接入**：通义千问 Qwen / DeepSeek；后台可配置密钥
 - **账号体系**：后台登录；**H5 访客入口免登录**
@@ -91,7 +91,7 @@ export EMBED_MIDDLEWARE_URL=http://127.0.0.1:3861
 ```bash
 cp .env.example .env   # 按需修改 DATABASE_URL
 make deps
-make run
+make stack
 ```
 
 浏览器打开：
@@ -146,8 +146,9 @@ npm run dev
 ```
 server/cmd/gateway/             IM + HTTP 网关（Redis 路由）
 server/cmd/agent-worker/        智能助手消费者
+server/cmd/embed-middleware/    Embedding 中间件（Go + pgvector）
 server/cmd/server/              便捷一体进程（内嵌 worker，仍走 Redis）
-services/embed-middleware/      第三方 Embedding 中间件（FastAPI + pgvector）
+server/internal/embedmw/        向量计算 / 索引 / Redis 消费
 scripts/run-stack.sh            一键启动多服务
 web/                            Vue3 H5 + 管理后台
 ```

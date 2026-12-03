@@ -1,4 +1,4 @@
-.PHONY: deps web-dev web-build server gateway worker embed stack tidy db-up redis-up
+.PHONY: deps web-dev web-build server gateway worker embed stack run tidy db-up redis-up
 
 DATABASE_URL ?= postgres://csdesk:csdesk@127.0.0.1:5432/csdesk?sslmode=disable
 REDIS_URL ?= redis://127.0.0.1:6379/0
@@ -7,7 +7,6 @@ EMBED_MIDDLEWARE_URL ?= http://127.0.0.1:3861
 deps:
 	cd server && go mod tidy
 	cd web && npm install
-	python3 -m pip install --user -r services/embed-middleware/requirements.txt
 
 web-dev:
 	cd web && npm run dev
@@ -19,7 +18,8 @@ redis-up:
 	redis-cli ping >/dev/null 2>&1 || redis-server --daemonize yes --port 6379
 
 embed:
-	cd services/embed-middleware && PYTHONPATH=. python3 -m uvicorn app:app --host 127.0.0.1 --port 3861
+	cd server && DATABASE_URL="$(DATABASE_URL)" REDIS_URL="$(REDIS_URL)" EMBED_ALLOW_LOCAL=1 \
+		go run ./cmd/embed-middleware -http :3861
 
 gateway:
 	cd server && DATABASE_URL="$(DATABASE_URL)" REDIS_URL="$(REDIS_URL)" EMBED_MIDDLEWARE_URL="$(EMBED_MIDDLEWARE_URL)" \
@@ -36,6 +36,8 @@ server: web-build redis-up
 stack: web-build
 	chmod +x scripts/run-stack.sh
 	DATABASE_URL="$(DATABASE_URL)" REDIS_URL="$(REDIS_URL)" EMBED_MIDDLEWARE_URL="$(EMBED_MIDDLEWARE_URL)" ./scripts/run-stack.sh
+
+run: stack
 
 tidy:
 	cd server && go mod tidy
