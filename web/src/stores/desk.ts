@@ -172,6 +172,18 @@ export const useDeskStore = defineStore('desk', {
       const sess = await api.updateSession(this.activeId, body)
       this.upsertSession(sess)
     },
+    async updateActiveLead(body: {
+      leadName?: string
+      phone?: string
+      address?: string
+      userLat?: number
+      userLng?: number
+    }) {
+      if (!this.activeId) return
+      const sess = await api.updateLeadAsStaff(this.activeId, body)
+      this.upsertSession(sess)
+      return sess
+    },
     async closeActive() {
       if (!this.activeId) return
       await api.close(this.activeId)

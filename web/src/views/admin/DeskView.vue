@@ -15,12 +15,16 @@ const filter = ref<'all' | 'queued' | 'mine' | 'agent' | 'human' | 'closed'>('al
 const query = ref('')
 const skillFilter = ref('all')
 const summaryDraft = ref('')
+const leadNameDraft = ref('')
+const phoneDraft = ref('')
+const addressDraft = ref('')
 const transferTo = ref('')
 const showQuick = ref(false)
 const showKb = ref(false)
 const kbQ = ref('')
 const kbHits = ref<RagHit[]>([])
 const savingMeta = ref(false)
+const savingLead = ref(false)
 const notice = ref('')
 
 const stageLabel: Record<string, string> = {
@@ -115,6 +119,9 @@ watch(
   () => desk.active?.id,
   () => {
     summaryDraft.value = desk.active?.summary || ''
+    leadNameDraft.value = desk.active?.leadName || ''
+    phoneDraft.value = desk.active?.phone || ''
+    addressDraft.value = desk.active?.address || ''
     transferTo.value = ''
     notice.value = ''
   },
@@ -179,6 +186,32 @@ async function saveSummary() {
     notice.value = '摘要已保存'
   } finally {
     savingMeta.value = false
+  }
+}
+
+async function saveLeadInfo() {
+  if (!desk.active) return
+  const phone = phoneDraft.value.trim()
+  if (!phone) {
+    notice.value = '请先录入手机号'
+    return
+  }
+  if (!/^1\d{10}$/.test(phone) && !/^\+?\d{6,20}$/.test(phone)) {
+    notice.value = '手机号格式不正确'
+    return
+  }
+  savingLead.value = true
+  try {
+    await desk.updateActiveLead({
+      leadName: leadNameDraft.value.trim(),
+      phone,
+      address: addressDraft.value.trim(),
+    })
+    notice.value = '用户号码等信息已保存'
+  } catch (e) {
+    errorBanner(e)
+  } finally {
+    savingLead.value = false
   }
 }
 
@@ -434,9 +467,27 @@ onMounted(async () => {
             <div class="kv"><span>状态</span><strong>{{ stageLabel[desk.active.stage] }}</strong></div>
             <div class="kv"><span>消息数</span><strong>{{ desk.active.messageCount }}</strong></div>
             <div class="kv"><span>创建时间</span><strong>{{ formatTime(desk.active.createdAt) }}</strong></div>
-            <div class="kv"><span>留资姓名</span><strong>{{ desk.active.leadName || '未填' }}</strong></div>
-            <div class="kv"><span>手机号</span><strong>{{ desk.active.phone || '未填' }}</strong></div>
-            <div class="kv"><span>地址</span><strong>{{ desk.active.address || '未填' }}</strong></div>
+            <label class="meta-label">
+              留资姓名
+              <input v-model="leadNameDraft" class="field" maxlength="64" placeholder="用户真实姓名" />
+            </label>
+            <label class="meta-label">
+              手机号
+              <input
+                v-model="phoneDraft"
+                class="field"
+                maxlength="20"
+                inputmode="tel"
+                placeholder="录入回访号码"
+              />
+            </label>
+            <label class="meta-label">
+              地址
+              <input v-model="addressDraft" class="field" maxlength="200" placeholder="当前地址（可选）" />
+            </label>
+            <button class="btn btn-primary" type="button" :disabled="savingLead" @click="saveLeadInfo">
+              保存用户信息
+            </button>
             <div class="kv"><span>IP</span><strong>{{ desk.active.clientIp || '—' }}</strong></div>
             <div class="kv">
               <span>坐标</span>
