@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -271,46 +272,151 @@ func (l *LeadStore) GetBySessionID(sessionID string) (*LeadUser, error) {
 	return lead, err
 }
 
+// AllowedLeadPageSizes are the only valid pageSize values for lead list queries.
+var AllowedLeadPageSizes = []int{10, 20, 50}
+
+// NormalizeLeadPageSize clamps pageSize to 10, 20, or 50 (default 10).
+func NormalizeLeadPageSize(n int) int {
+	switch n {
+	case 20, 50:
+		return n
+	default:
+		return 10
+	}
+}
+
+// LeadListQuery is the filter + pagination input for listing 留资用户.
+type LeadListQuery struct {
+	GroupID      string // enforce viewer group (non-admin); empty = all
+	FilterGroup  string // optional admin filter
+	Stage        string
+	Q            string
+	OnlyComplete bool
+	Page         int
+	PageSize     int
+}
+
+// LeadPage is a paginated lead list result.
+type LeadPage struct {
+	Items      []LeadUser `json:"items"`
+	Total      int        `json:"total"`
+	Page       int        `json:"page"`
+	PageSize   int        `json:"pageSize"`
+	WithPhone  int        `json:"withPhone"`
+	Complete   int        `json:"complete"`
+}
+
 func (l *LeadStore) List() ([]LeadUser, error) {
-	ctx, cancel := l.ctx()
-	defer cancel()
-	rows, err := l.pool.Query(ctx, `SELECT `+leadSelectCols+` FROM lead_users ORDER BY updated_at DESC`)
+	page, err := l.ListPage(LeadListQuery{Page: 1, PageSize: 50})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	out := make([]LeadUser, 0)
-	for rows.Next() {
-		lead, err := scanLead(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, *lead)
-	}
-	return out, rows.Err()
+	return page.Items, nil
 }
 
 func (l *LeadStore) ListByGroup(groupID string) ([]LeadUser, error) {
-	groupID = NormalizeGroupID(groupID)
+	page, err := l.ListPage(LeadListQuery{GroupID: groupID, Page: 1, PageSize: 50})
+	if err != nil {
+		return nil, err
+	}
+	return page.Items, nil
+}
+
+func (l *LeadStore) ListPage(q LeadListQuery) (*LeadPage, error) {
+	pageSize := NormalizeLeadPageSize(q.PageSize)
+	page := q.Page
+	if page < 1 {
+		page = 1
+	}
+
+	where := make([]string, 0, 6)
+	args := make([]any, 0, 8)
+	argN := 1
+
+	if g := strings.TrimSpace(q.GroupID); g != "" {
+		where = append(where, fmt.Sprintf("group_id=$%d", argN))
+		args = append(args, NormalizeGroupID(g))
+		argN++
+	} else if g := strings.TrimSpace(q.FilterGroup); g != "" && g != "all" {
+		where = append(where, fmt.Sprintf("group_id=$%d", argN))
+		args = append(args, NormalizeGroupID(g))
+		argN++
+	}
+	if st := strings.TrimSpace(q.Stage); st != "" && st != "all" {
+		where = append(where, fmt.Sprintf("stage=$%d", argN))
+		args = append(args, st)
+		argN++
+	}
+	if q.OnlyComplete {
+		where = append(where, "phone <> '' AND name <> '' AND address <> ''")
+	}
+	if raw := strings.TrimSpace(q.Q); raw != "" {
+		like := "%" + strings.ToLower(raw) + "%"
+		where = append(where, fmt.Sprintf(
+			`(lower(name) LIKE $%d OR lower(phone) LIKE $%d OR lower(address) LIKE $%d OR lower(client_ip) LIKE $%d OR lower(group_id) LIKE $%d OR lower(cs_name) LIKE $%d)`,
+			argN, argN, argN, argN, argN, argN,
+		))
+		args = append(args, like)
+		argN++
+	}
+
+	clause := ""
+	if len(where) > 0 {
+		clause = " WHERE " + strings.Join(where, " AND ")
+	}
+
 	ctx, cancel := l.ctx()
 	defer cancel()
-	rows, err := l.pool.Query(ctx,
-		`SELECT `+leadSelectCols+` FROM lead_users WHERE group_id=$1 ORDER BY updated_at DESC`,
-		groupID,
-	)
+
+	var total, withPhone, complete int
+	countSQL := `SELECT COUNT(*),
+		COUNT(*) FILTER (WHERE phone <> ''),
+		COUNT(*) FILTER (WHERE phone <> '' AND name <> '' AND address <> '')
+		FROM lead_users` + clause
+	if err := l.pool.QueryRow(ctx, countSQL, args...).Scan(&total, &withPhone, &complete); err != nil {
+		return nil, err
+	}
+
+	pages := total / pageSize
+	if total%pageSize != 0 {
+		pages++
+	}
+	if pages == 0 {
+		pages = 1
+	}
+	if page > pages {
+		page = pages
+	}
+	offset := (page - 1) * pageSize
+
+	listArgs := append(append([]any{}, args...), pageSize, offset)
+	listSQL := `SELECT ` + leadSelectCols + ` FROM lead_users` + clause +
+		fmt.Sprintf(` ORDER BY updated_at DESC LIMIT $%d OFFSET $%d`, argN, argN+1)
+
+	rows, err := l.pool.Query(ctx, listSQL, listArgs...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := make([]LeadUser, 0)
+	items := make([]LeadUser, 0, pageSize)
 	for rows.Next() {
 		lead, err := scanLead(rows)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, *lead)
+		items = append(items, *lead)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return &LeadPage{
+		Items:     items,
+		Total:     total,
+		Page:      page,
+		PageSize:  pageSize,
+		WithPhone: withPhone,
+		Complete:  complete,
+	}, nil
 }
 
 // UpdateStaff merges staff edits; optionally reassigns group (admin).

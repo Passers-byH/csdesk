@@ -1,14 +1,16 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { api } from '../../lib/api'
-import type { LeadUser } from '../../lib/types'
+import type { CSGroup, LeadPageSize, LeadUser } from '../../lib/types'
+import { LEAD_PAGE_SIZES } from '../../lib/types'
 import { useAuthStore } from '../../stores/auth'
 
 const router = useRouter()
 const auth = useAuthStore()
 
 const leads = ref<LeadUser[]>([])
+const groups = ref<CSGroup[]>([])
 const loading = ref(false)
 const error = ref('')
 const notice = ref('')
@@ -16,6 +18,12 @@ const query = ref('')
 const stageFilter = ref<'all' | string>('all')
 const onlyComplete = ref(false)
 const groupFilter = ref('all')
+
+const page = ref(1)
+const pageSize = ref<LeadPageSize>(10)
+const total = ref(0)
+const withPhone = ref(0)
+const complete = ref(0)
 
 const editing = ref<LeadUser | null>(null)
 const form = ref({
@@ -33,55 +41,82 @@ const stageLabel: Record<string, string> = {
   closed: '已结束',
 }
 
-const groupOptions = computed(() => {
-  const set = new Set<string>()
-  for (const l of leads.value) {
-    if (l.groupId) set.add(l.groupId)
-  }
-  return [...set].sort()
+const stageFilters: [string, string][] = [
+  ['all', '全部'],
+  ['agent', '助手中'],
+  ['queued', '排队中'],
+  ['human', '接待中'],
+  ['closed', '已结束'],
+]
+
+function setStage(stage: string) {
+  stageFilter.value = stage
+  resetAndLoad()
+}
+
+const totalPages = computed(() => Math.max(1, Math.ceil(total.value / pageSize.value)))
+
+const pageNumbers = computed(() => {
+  const max = totalPages.value
+  const cur = page.value
+  const window = 5
+  let start = Math.max(1, cur - Math.floor(window / 2))
+  let end = Math.min(max, start + window - 1)
+  start = Math.max(1, end - window + 1)
+  const out: number[] = []
+  for (let i = start; i <= end; i++) out.push(i)
+  return out
 })
 
-const filtered = computed(() => {
-  let list = [...leads.value]
-  if (stageFilter.value !== 'all') {
-    list = list.filter((s) => s.stage === stageFilter.value)
-  }
-  if (groupFilter.value !== 'all') {
-    list = list.filter((s) => s.groupId === groupFilter.value)
-  }
-  if (onlyComplete.value) {
-    list = list.filter((s) => Boolean(s.phone && s.name && s.address))
-  }
-  const q = query.value.trim().toLowerCase()
-  if (q) {
-    list = list.filter((s) => {
-      const blob = [s.name, s.phone, s.address, s.clientIp, s.groupId, s.csName]
-        .filter(Boolean)
-        .join(' ')
-        .toLowerCase()
-      return blob.includes(q)
-    })
-  }
-  return list.sort((a, b) => b.updatedAt - a.updatedAt)
-})
-
-const stats = computed(() => {
-  const total = leads.value.length
-  const complete = leads.value.filter((s) => s.phone && s.name && s.address).length
-  const withPhone = leads.value.filter((s) => s.phone).length
-  return { total, complete, withPhone }
-})
+const stats = computed(() => ({
+  total: total.value,
+  complete: complete.value,
+  withPhone: withPhone.value,
+}))
 
 async function load() {
   loading.value = true
   error.value = ''
   try {
-    leads.value = await api.leads()
+    const res = await api.leads({
+      page: page.value,
+      pageSize: pageSize.value,
+      stage: stageFilter.value,
+      q: query.value,
+      groupId: auth.user?.role === 'admin' ? groupFilter.value : undefined,
+      onlyComplete: onlyComplete.value,
+    })
+    leads.value = res.items || []
+    total.value = res.total
+    page.value = res.page
+    pageSize.value = (LEAD_PAGE_SIZES.includes(res.pageSize as LeadPageSize)
+      ? res.pageSize
+      : 10) as LeadPageSize
+    withPhone.value = res.withPhone
+    complete.value = res.complete
   } catch (e) {
     error.value = e instanceof Error ? e.message : '加载失败'
   } finally {
     loading.value = false
   }
+}
+
+function resetAndLoad() {
+  page.value = 1
+  void load()
+}
+
+function setPage(p: number) {
+  if (p < 1 || p > totalPages.value || p === page.value) return
+  page.value = p
+  void load()
+}
+
+function setPageSize(size: LeadPageSize) {
+  if (!LEAD_PAGE_SIZES.includes(size)) return
+  pageSize.value = size
+  page.value = 1
+  void load()
 }
 
 function openEdit(s: LeadUser) {
@@ -116,7 +151,6 @@ async function saveLead() {
     const updated = await api.updateLeadUser(editing.value.id, payload)
     const idx = leads.value.findIndex((s) => s.id === updated.id)
     if (idx >= 0) leads.value[idx] = updated
-    else leads.value.unshift(updated)
     notice.value = '留资已更新'
     editing.value = updated
   } catch (e) {
@@ -152,7 +186,23 @@ function completeness(s: LeadUser) {
   return n
 }
 
-onMounted(load)
+let searchTimer: ReturnType<typeof setTimeout> | null = null
+watch(query, () => {
+  if (searchTimer) clearTimeout(searchTimer)
+  searchTimer = setTimeout(() => {
+    page.value = 1
+    void load()
+  }, 300)
+})
+
+onMounted(async () => {
+  try {
+    groups.value = await api.csGroups()
+  } catch {
+    groups.value = []
+  }
+  await load()
+})
 </script>
 
 <template>
@@ -161,7 +211,7 @@ onMounted(load)
       <div>
         <h2>留资用户管理</h2>
         <p>
-          留资写入独立用户库，按客服组隔离。
+          留资写入独立用户库，按客服组隔离；列表分页查询。
           <template v-if="auth.user?.role !== 'admin'">仅显示本分组留资。</template>
           <template v-else>管理员可查看全部分组。</template>
         </p>
@@ -178,28 +228,31 @@ onMounted(load)
     <div class="toolbar">
       <div class="filters">
         <button
-          v-for="f in [
-            ['all', '全部'],
-            ['agent', '助手中'],
-            ['queued', '排队中'],
-            ['human', '接待中'],
-            ['closed', '已结束'],
-          ] as const"
+          v-for="f in stageFilters"
           :key="f[0]"
           class="btn btn-ghost"
           :class="{ on: stageFilter === f[0] }"
           type="button"
-          @click="stageFilter = f[0]"
+          @click="setStage(f[0])"
         >
           {{ f[1] }}
         </button>
         <label class="check">
-          <input v-model="onlyComplete" type="checkbox" />
+          <input
+            v-model="onlyComplete"
+            type="checkbox"
+            @change="resetAndLoad"
+          />
           仅齐全
         </label>
-        <select v-if="auth.user?.role === 'admin'" v-model="groupFilter" class="field select">
+        <select
+          v-if="auth.user?.role === 'admin'"
+          v-model="groupFilter"
+          class="field select"
+          @change="resetAndLoad"
+        >
           <option value="all">全部分组</option>
-          <option v-for="g in groupOptions" :key="g" :value="g">{{ g }}</option>
+          <option v-for="g in groups" :key="g.id" :value="g.id">{{ g.name || g.id }}</option>
         </select>
       </div>
       <input v-model="query" class="field" placeholder="搜索姓名 / 手机 / 地址 / IP / 分组" />
@@ -210,9 +263,13 @@ onMounted(load)
 
     <div class="grid">
       <section class="panel list">
-        <h3>留资列表 {{ filtered.length }}{{ loading ? ' · 加载中' : '' }}</h3>
+        <h3>
+          留资列表
+          {{ total ? `${(page - 1) * pageSize + 1}–${Math.min(page * pageSize, total)} / ${total}` : '0' }}
+          {{ loading ? ' · 加载中' : '' }}
+        </h3>
         <article
-          v-for="s in filtered"
+          v-for="s in leads"
           :key="s.id"
           class="row-card"
           :class="{ active: editing?.id === s.id }"
@@ -249,7 +306,46 @@ onMounted(load)
             </button>
           </div>
         </article>
-        <p v-if="!filtered.length && !loading" class="empty">暂无留资用户</p>
+        <p v-if="!leads.length && !loading" class="empty">暂无留资用户</p>
+
+        <footer class="pager">
+          <div class="sizes">
+            <span>每页</span>
+            <button
+              v-for="size in LEAD_PAGE_SIZES"
+              :key="size"
+              class="btn btn-ghost"
+              :class="{ on: pageSize === size }"
+              type="button"
+              @click="setPageSize(size)"
+            >
+              {{ size }}
+            </button>
+          </div>
+          <div class="pages">
+            <button class="btn btn-ghost" type="button" :disabled="page <= 1" @click="setPage(page - 1)">
+              上一页
+            </button>
+            <button
+              v-for="n in pageNumbers"
+              :key="n"
+              class="btn btn-ghost"
+              :class="{ on: page === n }"
+              type="button"
+              @click="setPage(n)"
+            >
+              {{ n }}
+            </button>
+            <button
+              class="btn btn-ghost"
+              type="button"
+              :disabled="page >= totalPages"
+              @click="setPage(page + 1)"
+            >
+              下一页
+            </button>
+          </div>
+        </footer>
       </section>
 
       <section class="panel">
@@ -362,7 +458,8 @@ onMounted(load)
   align-items: center;
 }
 
-.filters .btn.on {
+.filters .btn.on,
+.pager .btn.on {
   background: color-mix(in srgb, var(--accent) 18%, transparent);
   color: var(--ink);
 }
@@ -409,6 +506,8 @@ onMounted(load)
 .list {
   max-height: 70vh;
   overflow: auto;
+  display: flex;
+  flex-direction: column;
 }
 
 .row-card {
@@ -473,6 +572,31 @@ onMounted(load)
   display: flex;
   gap: 0.4rem;
   margin-top: 0.55rem;
+}
+
+.pager {
+  margin-top: auto;
+  padding-top: 0.75rem;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+  justify-content: space-between;
+  align-items: center;
+  border-top: 1px solid var(--line);
+}
+
+.sizes,
+.pages {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+  align-items: center;
+}
+
+.sizes span {
+  color: var(--muted);
+  font-size: 0.85rem;
+  margin-right: 0.15rem;
 }
 
 .form {

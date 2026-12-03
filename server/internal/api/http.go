@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -153,25 +154,42 @@ func (s *Server) handleLeads(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.Leads == nil {
-		writeJSON(w, 200, []store.LeadUser{})
+		writeJSON(w, 200, store.LeadPage{Items: []store.LeadUser{}, Page: 1, PageSize: 10})
 		return
 	}
 	groupID, isAdmin := s.viewerGroup(claims)
-	var (
-		out []store.LeadUser
-		err error
-	)
-	if isAdmin {
-		out, err = s.Leads.List()
-	} else {
-		out, err = s.Leads.ListByGroup(groupID)
+	q := r.URL.Query()
+	page := 1
+	pageSize := 10
+	if v := strings.TrimSpace(q.Get("page")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			page = n
+		}
 	}
+	if v := strings.TrimSpace(q.Get("pageSize")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			pageSize = n
+		}
+	}
+	query := store.LeadListQuery{
+		Stage:        q.Get("stage"),
+		Q:            q.Get("q"),
+		OnlyComplete: q.Get("onlyComplete") == "1" || strings.EqualFold(q.Get("onlyComplete"), "true"),
+		FilterGroup:  q.Get("groupId"),
+		Page:         page,
+		PageSize:     pageSize,
+	}
+	if !isAdmin {
+		query.GroupID = groupID
+		query.FilterGroup = ""
+	}
+	out, err := s.Leads.ListPage(query)
 	if err != nil {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return
 	}
-	if out == nil {
-		out = []store.LeadUser{}
+	if out.Items == nil {
+		out.Items = []store.LeadUser{}
 	}
 	writeJSON(w, 200, out)
 }

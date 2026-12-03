@@ -9,6 +9,8 @@ import type {
   ChatMessage,
   KnowledgeDoc,
   LeadUser,
+  LeadPage,
+  LeadPageSize,
   LLMSettings,
   LLMSettingsResponse,
   RagHit,
@@ -70,7 +72,24 @@ export const api = {
     req<AppUser>(`/api/users/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),
   deleteUser: (id: string) => req<{ ok: boolean }>(`/api/users/${id}`, { method: 'DELETE' }),
   sessions: () => req<Session[]>('/api/sessions'),
-  leads: () => req<LeadUser[]>('/api/leads'),
+  leads: (params?: {
+    page?: number
+    pageSize?: LeadPageSize | number
+    stage?: string
+    q?: string
+    groupId?: string
+    onlyComplete?: boolean
+  }) => {
+    const qs = new URLSearchParams()
+    if (params?.page) qs.set('page', String(params.page))
+    if (params?.pageSize) qs.set('pageSize', String(params.pageSize))
+    if (params?.stage && params.stage !== 'all') qs.set('stage', params.stage)
+    if (params?.q?.trim()) qs.set('q', params.q.trim())
+    if (params?.groupId && params.groupId !== 'all') qs.set('groupId', params.groupId)
+    if (params?.onlyComplete) qs.set('onlyComplete', '1')
+    const suffix = qs.toString() ? `?${qs}` : ''
+    return req<LeadPage>(`/api/leads${suffix}`)
+  },
   updateLeadUser: (
     id: string,
     payload: { name?: string; phone?: string; address?: string; groupId?: string },

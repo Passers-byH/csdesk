@@ -164,6 +164,18 @@ export interface LeadUser {
   updatedAt: number
 }
 
+export interface LeadPage {
+  items: LeadUser[]
+  total: number
+  page: number
+  pageSize: number
+  withPhone: number
+  complete: number
+}
+
+export const LEAD_PAGE_SIZES = [10, 20, 50] as const
+export type LeadPageSize = (typeof LEAD_PAGE_SIZES)[number]
+
 export interface AppUser {
   id: string
   username: string
