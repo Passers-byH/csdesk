@@ -840,7 +840,7 @@ onMounted(async () => {
   margin-bottom: 0.85rem;
   padding: 0.75rem 0.85rem;
   border: 1px solid var(--line);
-  background: #ffffff;
+  background: color-mix(in srgb, var(--paper) 88%, transparent);
 }
 
 .date-row {
@@ -872,11 +872,11 @@ onMounted(async () => {
 
 .modal {
   width: min(28rem, 100%);
-  background: #ffffff;
-  border: 1px solid #d6d3cd;
+  background: var(--paper);
+  border: 1px solid var(--line);
   padding: 1.1rem 1.2rem;
-  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.22);
-  color: #1f2937;
+  box-shadow: var(--shadow);
+  color: var(--text);
 }
 
 .modal h3 {

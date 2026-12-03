@@ -229,14 +229,32 @@ onBeforeUnmount(() => {
 }
 
 .dp-trigger .muted {
-  color: #6b7280;
+  color: var(--muted);
 }
 
 .caret {
-  color: #6b7280;
+  color: var(--muted);
   font-size: 0.75rem;
 }
 
+/* 输入框：跟全局 .field 一致，不用纯白 */
+.field {
+  min-width: 0;
+  padding: 0.45rem 0.65rem;
+  border: 1px solid var(--line);
+  background: rgba(255, 250, 243, 0.9);
+  color: var(--ink);
+  border-radius: 14px;
+}
+
+.field:focus,
+.dp-trigger:focus-visible {
+  border-color: var(--ink-soft);
+  box-shadow: 0 0 0 3px rgba(26, 90, 107, 0.15);
+  outline: none;
+}
+
+/* 弹层：不透明主题纸色底 */
 .dp-panel {
   position: absolute;
   z-index: 50;
@@ -245,11 +263,10 @@ onBeforeUnmount(() => {
   left: 0;
   width: min(18.5rem, 92vw);
   padding: 0.65rem;
-  border: 1px solid #d6d3cd;
-  /* 不透明实底，避免透出下方内容 */
-  background: #ffffff;
-  color: #1f2937;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.18);
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--text);
+  box-shadow: var(--shadow);
 }
 
 .dp-panel.up {
@@ -267,14 +284,14 @@ onBeforeUnmount(() => {
 
 .dp-head strong {
   text-align: center;
-  color: #111827;
+  color: var(--ink);
   font-size: 0.92rem;
 }
 
 .nav {
   border: 0;
-  background: #ffffff;
-  color: #4b5563;
+  background: transparent;
+  color: var(--muted);
   cursor: pointer;
   width: 1.7rem;
   height: 1.7rem;
@@ -282,8 +299,8 @@ onBeforeUnmount(() => {
 }
 
 .nav:hover {
-  background: #eef2ff;
-  color: #111827;
+  background: var(--mist);
+  color: var(--ink);
 }
 
 .dp-week,
@@ -291,20 +308,19 @@ onBeforeUnmount(() => {
   display: grid;
   grid-template-columns: repeat(7, 1fr);
   gap: 0.15rem;
-  background: #ffffff;
 }
 
 .dp-week span {
   text-align: center;
   font-size: 0.75rem;
-  color: #6b7280;
+  color: var(--muted);
   padding: 0.2rem 0;
 }
 
 .day {
   border: 0;
-  background: #ffffff;
-  color: #111827;
+  background: transparent;
+  color: var(--ink);
   height: 2rem;
   border-radius: 0.25rem;
   cursor: pointer;
@@ -313,20 +329,20 @@ onBeforeUnmount(() => {
 }
 
 .day:hover {
-  background: #e8eefc;
+  background: var(--mist);
 }
 
 .day.out {
-  color: #9ca3af;
+  color: color-mix(in srgb, var(--muted) 65%, transparent);
 }
 
 .day.today {
-  box-shadow: inset 0 0 0 1px #6b8fd4;
+  box-shadow: inset 0 0 0 1px var(--ink-soft);
 }
 
 .day.selected {
-  background: #dbe7ff;
-  color: #111827;
+  background: color-mix(in srgb, var(--amber) 28%, var(--paper));
+  color: var(--ink-deep);
   font-weight: 600;
 }
 
@@ -335,14 +351,13 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   margin-top: 0.45rem;
   padding-top: 0.35rem;
-  border-top: 1px solid #e5e7eb;
-  background: #ffffff;
+  border-top: 1px solid var(--line);
 }
 
 .link {
   border: 0;
-  background: #ffffff;
-  color: #1f2937;
+  background: transparent;
+  color: var(--ink);
   cursor: pointer;
   font: inherit;
   font-size: 0.85rem;
@@ -350,14 +365,7 @@ onBeforeUnmount(() => {
 }
 
 .link:hover {
+  color: var(--ink-soft);
   text-decoration: underline;
-}
-
-.field {
-  min-width: 0;
-  padding: 0.45rem 0.65rem;
-  border: 1px solid #d6d3cd;
-  background: #ffffff;
-  color: #1f2937;
 }
 </style>
