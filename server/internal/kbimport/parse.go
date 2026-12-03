@@ -1,18 +1,22 @@
 package kbimport
 
 import (
+	"archive/zip"
 	"bytes"
+	"encoding/xml"
 	"fmt"
 	"io"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/ledongthuc/pdf"
-	"github.com/nguyenthenguyen/docx"
 )
 
 const maxBytes = 12 << 20 // 12 MiB
+
+var spaceCollapse = regexp.MustCompile(`[ \t\xA0]+`)
 
 // ExtractText reads PDF / Word (.docx) / Markdown / plain text into UTF-8 content.
 func ExtractText(filename string, r io.Reader) (title string, content string, err error) {
@@ -84,32 +88,60 @@ func extractPDF(raw []byte) (string, error) {
 }
 
 func extractDOCX(raw []byte) (string, error) {
-	reader, err := docx.ReadDocxFromMemory(bytes.NewReader(raw), int64(len(raw)))
+	zr, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
+	if err != nil {
+		return "", fmt.Errorf("Word 解析失败：不是有效的 .docx 文件")
+	}
+	var docFile *zip.File
+	for _, f := range zr.File {
+		if f.Name == "word/document.xml" {
+			docFile = f
+			break
+		}
+	}
+	if docFile == nil {
+		return "", fmt.Errorf("Word 解析失败：缺少 word/document.xml")
+	}
+	rc, err := docFile.Open()
 	if err != nil {
 		return "", fmt.Errorf("Word 解析失败：%w", err)
 	}
-	defer reader.Close()
-	text := reader.Editable().GetContent()
-	// docx lib returns XML-ish content with tags; strip simple tags.
-	text = stripSimpleXML(text)
-	return text, nil
+	defer rc.Close()
+	data, err := io.ReadAll(rc)
+	if err != nil {
+		return "", err
+	}
+	return docxPlainText(data), nil
 }
 
-func stripSimpleXML(s string) string {
+func docxPlainText(xmlBytes []byte) string {
+	dec := xml.NewDecoder(bytes.NewReader(xmlBytes))
 	var b strings.Builder
-	inTag := false
-	for _, r := range s {
-		switch {
-		case r == '<':
-			inTag = true
-		case r == '>':
-			inTag = false
-			b.WriteByte(' ')
-		case !inTag:
-			b.WriteRune(r)
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			break
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			switch t.Name.Local {
+			case "t", "instrText":
+				var text string
+				if err := dec.DecodeElement(&text, &t); err == nil {
+					b.WriteString(text)
+				}
+			case "tab":
+				b.WriteByte('\t')
+			case "br", "cr":
+				b.WriteByte('\n')
+			case "p":
+				if b.Len() > 0 {
+					b.WriteByte('\n')
+				}
+			}
 		}
 	}
-	return b.String()
+	return spaceCollapse.ReplaceAllString(b.String(), " ")
 }
 
 func normalizeText(s string) string {
