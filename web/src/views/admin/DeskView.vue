@@ -4,6 +4,8 @@ import { api } from '../../lib/api'
 import type { RagHit } from '../../lib/types'
 import { useDeskStore } from '../../stores/desk'
 
+defineOptions({ name: 'DeskView' })
+
 const desk = useDeskStore()
 const draft = ref('')
 const listEl = ref<HTMLElement | null>(null)
@@ -523,7 +525,8 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   min-height: 0;
-  height: calc(100dvh - 2.5rem);
+  height: 100%;
+  max-height: calc(100dvh - 2rem);
 }
 
 .board {

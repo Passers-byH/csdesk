@@ -29,7 +29,7 @@ onUnmounted(() => clearInterval(timer))
   <div class="overview">
     <header>
       <h2>运营总览</h2>
-      <p>即时通道引擎：{{ engine }} · HTTP API :3855 · WS :3856</p>
+      <p>即时通道引擎：{{ engine }} · 数据来自 PostgreSQL · 每 4 秒刷新</p>
     </header>
 
     <p v-if="error" class="error">{{ error }}</p>
@@ -75,6 +75,10 @@ onUnmounted(() => clearInterval(timer))
 </template>
 
 <style scoped>
+.overview {
+  padding-bottom: 1.5rem;
+}
+
 header h2 {
   margin: 0;
   font-family: var(--font-serif);
