@@ -27,13 +27,14 @@ const nav = [
 function connect() {
   sock?.close()
   const cs = current.value
-  localStorage.setItem('csdesk_cs_id', cs.id)
+  desk.setCurrentCs(cs.id)
   const url = `${config.wsUrl()}?role=cs&csId=${encodeURIComponent(cs.id)}&userId=${encodeURIComponent(cs.id)}&userName=${encodeURIComponent(cs.name)}`
   sock = new ImSocket(url)
   desk.bindSocket(sock)
   sock.connect()
   const timer = setInterval(() => {
     online.value = sock?.status === 'open'
+    desk.connected = online.value
     if (online.value) {
       clearInterval(timer)
       sock?.send({ type: 'join' })

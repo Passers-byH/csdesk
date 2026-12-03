@@ -1,23 +1,95 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { api } from '../../lib/api'
+import type { RagHit } from '../../lib/types'
 import { useDeskStore } from '../../stores/desk'
 
 const desk = useDeskStore()
 const draft = ref('')
 const listEl = ref<HTMLElement | null>(null)
-const filter = ref<'all' | 'queued' | 'human' | 'agent'>('all')
+const filter = ref<'all' | 'queued' | 'mine' | 'agent' | 'human' | 'closed'>('all')
+const query = ref('')
+const skillFilter = ref('all')
+const summaryDraft = ref('')
+const transferTo = ref('')
+const showQuick = ref(false)
+const showKb = ref(false)
+const kbQ = ref('')
+const kbHits = ref<RagHit[]>([])
+const savingMeta = ref(false)
+const notice = ref('')
 
-const filtered = computed(() => {
-  if (filter.value === 'all') return desk.sessions.filter((s) => s.stage !== 'closed')
-  return desk.sessions.filter((s) => s.stage === filter.value)
-})
-
+const stageLabel: Record<string, string> = {
+  agent: '助手中',
+  queued: '排队中',
+  human: '接待中',
+  closed: '已结束',
+}
 const skillLabel: Record<string, string> = {
   billing: '账单',
   product: '产品',
   technical: '技术',
   general: '综合',
+  account: '账号',
 }
+
+const quickReplies = [
+  '您好，我是人工客服，已了解您的问题，正在为您处理。',
+  '请提供一下订单号，方便我帮您查询。',
+  '已为您登记，预计 1-3 个工作日反馈结果。',
+  '退款将原路退回，到账时间以支付渠道为准。',
+  '还有其他可以帮您的吗？',
+  '感谢耐心等待，祝您生活愉快。',
+]
+
+const counts = computed(() => ({
+  all: desk.sessions.filter((s) => s.stage !== 'closed').length,
+  queued: desk.queue.length,
+  mine: desk.mySessions.length,
+  agent: desk.sessions.filter((s) => s.stage === 'agent').length,
+  human: desk.sessions.filter((s) => s.stage === 'human').length,
+  closed: desk.sessions.filter((s) => s.stage === 'closed').length,
+}))
+
+const filtered = computed(() => {
+  let list = [...desk.sessions]
+  switch (filter.value) {
+    case 'queued':
+      list = desk.queue
+      break
+    case 'mine':
+      list = desk.mySessions
+      break
+    case 'agent':
+    case 'human':
+    case 'closed':
+      list = list.filter((s) => s.stage === filter.value)
+      break
+    default:
+      list = list.filter((s) => s.stage !== 'closed')
+  }
+  if (skillFilter.value !== 'all') {
+    list = list.filter((s) => s.skill === skillFilter.value)
+  }
+  const q = query.value.trim().toLowerCase()
+  if (q) {
+    list = list.filter(
+      (s) =>
+        s.userName.toLowerCase().includes(q) ||
+        s.summary.toLowerCase().includes(q) ||
+        (desk.lastPreview[s.id] || '').toLowerCase().includes(q),
+    )
+  }
+  return list
+})
+
+const onlineAgents = computed(() =>
+  desk.agents.filter((a) => a.online && a.id !== desk.currentCsId),
+)
+
+const canReply = computed(
+  () => desk.active?.stage === 'human' && desk.active.csId === desk.currentCsId,
+)
 
 watch(
   () => desk.activeMessages.length,
@@ -27,21 +99,77 @@ watch(
   },
 )
 
+watch(
+  () => desk.active?.id,
+  () => {
+    summaryDraft.value = desk.active?.summary || ''
+    transferTo.value = ''
+    notice.value = ''
+  },
+)
+
+watch(
+  () => desk.queue.length,
+  (n, prev) => {
+    if (typeof prev === 'number' && n > prev) {
+      notice.value = `有新的排队会话（${n}）`
+    }
+  },
+)
+
 function open(id: string) {
   desk.openSession(id)
 }
 
 function send() {
   const text = draft.value.trim()
-  if (!text) return
+  if (!text || !canReply.value) return
   desk.sendChat(text)
   draft.value = ''
+  showQuick.value = false
+}
+
+function insertQuick(text: string) {
+  draft.value = text
+  showQuick.value = false
 }
 
 function take(sessionId: string) {
-  const csId = localStorage.getItem('csdesk_cs_id') || ''
-  desk.assign(sessionId, csId)
+  desk.assign(sessionId)
   desk.openSession(sessionId)
+  notice.value = '已接入会话'
+}
+
+async function saveSummary() {
+  if (!desk.active) return
+  savingMeta.value = true
+  try {
+    await desk.updateActiveMeta({ summary: summaryDraft.value.trim() })
+    notice.value = '摘要已保存'
+  } finally {
+    savingMeta.value = false
+  }
+}
+
+async function changeSkill(skill: string) {
+  if (!desk.active) return
+  await desk.updateActiveMeta({ skill })
+  notice.value = `技能组已改为${skillLabel[skill] || skill}`
+}
+
+async function doTransfer() {
+  if (!desk.active || !transferTo.value) return
+  await desk.transfer(desk.active.id, transferTo.value)
+  notice.value = '已发起转接'
+}
+
+async function searchKb() {
+  kbHits.value = await api.kbSearch(kbQ.value.trim())
+}
+
+function useKbSnippet(hit: RagHit) {
+  draft.value = `根据知识库「${hit.doc.title}」：\n${hit.doc.content}`
+  showKb.value = false
 }
 
 function formatTime(ts: number) {
@@ -52,6 +180,15 @@ function formatTime(ts: number) {
     minute: '2-digit',
   })
 }
+
+function preview(id: string, fallback: string) {
+  const text = desk.lastPreview[id] || fallback || '暂无消息'
+  return text.length > 36 ? text.slice(0, 36) + '…' : text
+}
+
+onMounted(() => {
+  if (desk.active) summaryDraft.value = desk.active.summary || ''
+})
 </script>
 
 <template>
@@ -59,15 +196,30 @@ function formatTime(ts: number) {
     <header class="head">
       <div>
         <h2>接待台</h2>
-        <p>先由智能助手处理，再按技能组接入人工。</p>
+        <p>
+          排队 {{ counts.queued }} · 我的 {{ counts.mine }} · 未读
+          {{ desk.unreadTotal }}
+          <span v-if="notice" class="notice">{{ notice }}</span>
+        </p>
       </div>
+      <div class="head-actions">
+        <button class="btn btn-accent" type="button" :disabled="!desk.queue.length" @click="desk.takeNext()">
+          接下一位
+        </button>
+        <button class="btn btn-ghost" type="button" @click="desk.refreshAll()">刷新</button>
+      </div>
+    </header>
+
+    <div class="toolbar">
       <div class="filters">
         <button
           v-for="f in [
-            ['all', '全部'],
-            ['queued', '排队'],
-            ['human', '接待中'],
-            ['agent', '助手中'],
+            ['all', '进行中', counts.all],
+            ['queued', '排队', counts.queued],
+            ['mine', '我的', counts.mine],
+            ['agent', '助手中', counts.agent],
+            ['human', '接待中', counts.human],
+            ['closed', '已结束', counts.closed],
           ] as const"
           :key="f[0]"
           class="btn btn-ghost"
@@ -76,9 +228,20 @@ function formatTime(ts: number) {
           @click="filter = f[0]"
         >
           {{ f[1] }}
+          <em>{{ f[2] }}</em>
         </button>
       </div>
-    </header>
+      <div class="search-row">
+        <select v-model="skillFilter" class="field skill">
+          <option value="all">全部技能</option>
+          <option value="billing">账单</option>
+          <option value="product">产品</option>
+          <option value="technical">技术</option>
+          <option value="general">综合</option>
+        </select>
+        <input v-model="query" class="field" placeholder="搜索用户 / 摘要 / 消息" />
+      </div>
+    </div>
 
     <div class="board">
       <section class="col list">
@@ -87,23 +250,26 @@ function formatTime(ts: number) {
           v-for="s in filtered"
           :key="s.id"
           class="sess"
-          :class="{ active: desk.activeId === s.id }"
+          :class="{ active: desk.activeId === s.id, unread: (desk.unread[s.id] || 0) > 0 }"
           type="button"
           @click="open(s.id)"
         >
           <div class="row">
             <strong>{{ s.userName }}</strong>
             <span class="chip" :class="{ warn: s.stage === 'queued', ok: s.stage === 'human' }">
-              {{ s.stage }}
+              {{ stageLabel[s.stage] || s.stage }}
             </span>
           </div>
-          <p>{{ s.summary || '暂无摘要' }}</p>
+          <p>{{ preview(s.id, s.summary) }}</p>
           <div class="row meta">
             <span>{{ skillLabel[s.skill] || s.skill }}</span>
-            <span>{{ formatTime(s.updatedAt) }}</span>
+            <span>
+              <template v-if="desk.unread[s.id]">未读 {{ desk.unread[s.id] }} · </template>
+              {{ formatTime(s.updatedAt) }}
+            </span>
           </div>
         </button>
-        <p v-if="!filtered.length" class="empty">暂无会话。请让用户从 H5 接入。</p>
+        <p v-if="!filtered.length" class="empty">暂无匹配会话</p>
       </section>
 
       <section class="col chat">
@@ -112,8 +278,10 @@ function formatTime(ts: number) {
             <div>
               <h3>{{ desk.active.userName }}</h3>
               <p>
+                {{ stageLabel[desk.active.stage] }} ·
                 {{ skillLabel[desk.active.skill] || desk.active.skill }} ·
-                {{ desk.active.csName || '未分配客服' }}
+                {{ desk.active.csName || '未分配' }}
+                <template v-if="desk.typingBySession[desk.active.id]"> · 对方正在输入</template>
               </p>
             </div>
             <div class="actions">
@@ -151,21 +319,53 @@ function formatTime(ts: number) {
             </article>
           </div>
 
+          <div class="composer-tools">
+            <button class="btn btn-ghost" type="button" @click="showQuick = !showQuick">常用语</button>
+            <button class="btn btn-ghost" type="button" @click="showKb = !showKb">查知识库</button>
+            <span v-if="!canReply && desk.active.stage !== 'closed'" class="hint">
+              接入后才能回复（当前归属：{{ desk.active.csName || '无人' }}）
+            </span>
+          </div>
+
+          <div v-if="showQuick" class="quick">
+            <button
+              v-for="(q, i) in quickReplies"
+              :key="i"
+              type="button"
+              @click="insertQuick(q)"
+            >
+              {{ q }}
+            </button>
+          </div>
+
+          <div v-if="showKb" class="kb-box">
+            <form class="kb-search" @submit.prevent="searchKb">
+              <input v-model="kbQ" class="field" placeholder="检索知识库…" />
+              <button class="btn btn-primary" type="submit">检索</button>
+            </form>
+            <button
+              v-for="h in kbHits"
+              :key="h.doc.id"
+              type="button"
+              class="kb-hit"
+              @click="useKbSnippet(h)"
+            >
+              <strong>{{ h.doc.title }}</strong>
+              <span>{{ h.snippet }}</span>
+            </button>
+          </div>
+
           <footer class="composer">
             <textarea
               v-model="draft"
               class="field"
-              rows="2"
-              placeholder="回复用户…"
-              :disabled="desk.active.stage !== 'human'"
+              rows="3"
+              placeholder="回复用户…（Enter 发送，Shift+Enter 换行）"
+              :disabled="!canReply"
               @keydown.enter.exact.prevent="send"
+              @input="desk.sendTyping()"
             />
-            <button
-              class="btn btn-primary"
-              type="button"
-              :disabled="desk.active.stage !== 'human'"
-              @click="send"
-            >
+            <button class="btn btn-primary" type="button" :disabled="!canReply" @click="send">
               发送
             </button>
           </footer>
@@ -174,7 +374,56 @@ function formatTime(ts: number) {
       </section>
 
       <section class="col side">
-        <h3>排队 {{ desk.queue.length }}</h3>
+        <template v-if="desk.active">
+          <h3>会话上下文</h3>
+          <div class="ctx">
+            <div class="kv"><span>用户</span><strong>{{ desk.active.userName }}</strong></div>
+            <div class="kv"><span>状态</span><strong>{{ stageLabel[desk.active.stage] }}</strong></div>
+            <div class="kv"><span>消息数</span><strong>{{ desk.active.messageCount }}</strong></div>
+            <div class="kv"><span>创建时间</span><strong>{{ formatTime(desk.active.createdAt) }}</strong></div>
+            <label class="meta-label">
+              技能组
+              <select
+                class="field"
+                :value="desk.active.skill"
+                @change="changeSkill(($event.target as HTMLSelectElement).value)"
+              >
+                <option value="billing">账单</option>
+                <option value="product">产品</option>
+                <option value="technical">技术</option>
+                <option value="general">综合</option>
+              </select>
+            </label>
+            <label class="meta-label">
+              接待摘要
+              <textarea v-model="summaryDraft" class="field" rows="3" placeholder="记录用户诉求…" />
+            </label>
+            <button class="btn btn-primary" type="button" :disabled="savingMeta" @click="saveSummary">
+              保存摘要
+            </button>
+
+            <label v-if="desk.active.stage === 'human'" class="meta-label">
+              转接给
+              <select v-model="transferTo" class="field">
+                <option value="">选择在线坐席</option>
+                <option v-for="a in onlineAgents" :key="a.id" :value="a.id">
+                  {{ a.name }}（{{ skillLabel[a.skill] }} {{ a.load }}/{{ a.maxLoad }}）
+                </option>
+              </select>
+            </label>
+            <button
+              v-if="desk.active.stage === 'human'"
+              class="btn btn-ghost"
+              type="button"
+              :disabled="!transferTo"
+              @click="doTransfer"
+            >
+              确认转接
+            </button>
+          </div>
+        </template>
+
+        <h3 class="mt">排队 {{ desk.queue.length }}</h3>
         <button
           v-for="q in desk.queue"
           :key="q.id"
@@ -188,9 +437,10 @@ function formatTime(ts: number) {
           </div>
           <p>{{ q.summary || skillLabel[q.skill] }}</p>
         </button>
+        <p v-if="!desk.queue.length" class="empty small">当前无排队</p>
 
         <h3 class="mt">坐席</h3>
-        <div v-for="a in desk.agents" :key="a.id" class="agent">
+        <div v-for="a in desk.agents" :key="a.id" class="agent" :class="{ me: a.id === desk.currentCsId }">
           <div>
             <strong>{{ a.name }}</strong>
             <p>{{ skillLabel[a.skill] }} · 负载 {{ a.load }}/{{ a.maxLoad }}</p>
@@ -208,7 +458,7 @@ function formatTime(ts: number) {
   justify-content: space-between;
   gap: 1rem;
   align-items: end;
-  margin-bottom: 1rem;
+  margin-bottom: 0.85rem;
   animation: rise-in 0.35s ease both;
 }
 
@@ -223,6 +473,24 @@ function formatTime(ts: number) {
   color: var(--muted);
 }
 
+.notice {
+  margin-left: 0.6rem;
+  color: var(--amber-deep);
+}
+
+.head-actions {
+  display: flex;
+  gap: 0.45rem;
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+  justify-content: space-between;
+  margin-bottom: 0.85rem;
+}
+
 .filters {
   display: flex;
   flex-wrap: wrap;
@@ -234,11 +502,28 @@ function formatTime(ts: number) {
   border-color: transparent;
 }
 
+.filters em {
+  font-style: normal;
+  margin-left: 0.25rem;
+  color: var(--amber-deep);
+}
+
+.search-row {
+  display: flex;
+  gap: 0.45rem;
+  min-width: min(420px, 100%);
+}
+
+.skill {
+  width: 120px;
+  flex: 0 0 auto;
+}
+
 .board {
   display: grid;
-  grid-template-columns: 260px 1fr 240px;
+  grid-template-columns: 280px minmax(0, 1fr) 280px;
   gap: 0.85rem;
-  min-height: calc(100dvh - 140px);
+  min-height: calc(100dvh - 190px);
 }
 
 .col {
@@ -283,6 +568,10 @@ function formatTime(ts: number) {
   border-color: var(--line);
 }
 
+.sess.unread {
+  box-shadow: inset 3px 0 0 var(--amber);
+}
+
 .sess .row {
   display: flex;
   justify-content: space-between;
@@ -312,6 +601,12 @@ function formatTime(ts: number) {
   padding: 1rem;
 }
 
+.empty.small {
+  margin: 0.25rem 0 0.75rem;
+  padding: 0.25rem;
+  font-size: 0.85rem;
+}
+
 .chat-head {
   display: flex;
   justify-content: space-between;
@@ -333,6 +628,7 @@ function formatTime(ts: number) {
 .actions {
   display: flex;
   gap: 0.4rem;
+  flex-shrink: 0;
 }
 
 .msgs {
@@ -351,6 +647,7 @@ function formatTime(ts: number) {
   background: #fff;
   border: 1px solid var(--line);
   white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .bubble header {
@@ -361,11 +658,6 @@ function formatTime(ts: number) {
   color: var(--muted);
   margin-bottom: 0.25rem;
   flex-wrap: wrap;
-}
-
-.bubble header strong,
-.bubble header span {
-  min-width: 0;
 }
 
 .bubble p {
@@ -400,11 +692,84 @@ function formatTime(ts: number) {
   color: var(--muted);
 }
 
+.composer-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  align-items: center;
+  margin-bottom: 0.45rem;
+}
+
+.composer-tools .hint {
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.quick,
+.kb-box {
+  display: grid;
+  gap: 0.35rem;
+  margin-bottom: 0.55rem;
+  max-height: 140px;
+  overflow: auto;
+}
+
+.quick button,
+.kb-hit {
+  text-align: left;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.8);
+  border-radius: 10px;
+  padding: 0.55rem 0.7rem;
+  cursor: pointer;
+  color: var(--text);
+}
+
+.kb-search {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 0.4rem;
+}
+
+.kb-hit {
+  display: grid;
+  gap: 0.2rem;
+}
+
+.kb-hit span {
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
 .composer {
   display: grid;
   grid-template-columns: 1fr auto;
   gap: 0.5rem;
   align-items: end;
+}
+
+.ctx {
+  display: grid;
+  gap: 0.55rem;
+  margin-bottom: 0.75rem;
+}
+
+.kv {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.88rem;
+}
+
+.kv span {
+  color: var(--muted);
+}
+
+.meta-label {
+  display: grid;
+  gap: 0.3rem;
+  font-size: 0.85rem;
+  color: var(--ink);
 }
 
 .agent {
@@ -414,6 +779,13 @@ function formatTime(ts: number) {
   align-items: center;
   padding: 0.55rem 0;
   border-bottom: 1px solid var(--line);
+}
+
+.agent.me {
+  background: rgba(232, 146, 74, 0.1);
+  margin: 0 -0.35rem;
+  padding: 0.55rem 0.35rem;
+  border-radius: 10px;
 }
 
 .agent p {

@@ -23,6 +23,14 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ csId }),
     }),
+  updateSession: (
+    sessionId: string,
+    body: { summary?: string; skill?: string; tags?: string[] },
+  ) =>
+    req<Session>(`/api/sessions/${sessionId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
   close: (sessionId: string) =>
     req<Session>(`/api/sessions/${sessionId}/close`, { method: 'POST' }),
   cs: () => req<CSAgent[]>('/api/cs'),

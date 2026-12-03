@@ -421,6 +421,11 @@ func (h *Hub) assignToCS(sessionID, csID string) {
 	if !ok || !cs.Online {
 		return
 	}
+	prev, _ := h.Store.GetSession(sessionID)
+	prevCSID := ""
+	if prev != nil {
+		prevCSID = prev.CSID
+	}
 	sess, ok := h.Store.UpdateSession(sessionID, func(s *store.Session) {
 		s.Stage = protocol.StageHuman
 		s.CSID = csID
@@ -432,14 +437,25 @@ func (h *Hub) assignToCS(sessionID, csID string) {
 	if err := h.Store.RemoveFromQueue(sessionID); err != nil {
 		log.Printf("RemoveFromQueue: %v", err)
 	}
-	if err := h.Store.IncCSLoad(csID, 1); err != nil {
-		log.Printf("IncCSLoad: %v", err)
+	if prevCSID != "" && prevCSID != csID {
+		if err := h.Store.IncCSLoad(prevCSID, -1); err != nil {
+			log.Printf("IncCSLoad prev: %v", err)
+		}
+	}
+	if prevCSID != csID {
+		if err := h.Store.IncCSLoad(csID, 1); err != nil {
+			log.Printf("IncCSLoad: %v", err)
+		}
 	}
 
+	action := "已为您接入客服「" + cs.Name + "」，请描述具体需求。"
+	if prevCSID != "" && prevCSID != csID {
+		action = "会话已转接至客服「" + cs.Name + "」。"
+	}
 	sys := store.ChatMessage{
 		ID: uuid.NewString(), SessionID: sessionID,
 		From: "system", FromRole: protocol.RoleSystem, FromName: "系统",
-		Content: "已为您接入客服「" + cs.Name + "」，请描述具体需求。",
+		Content: action,
 		Ts: time.Now().UnixMilli(), Source: "system",
 	}
 	if err := h.Store.AppendMessage(sys); err != nil {

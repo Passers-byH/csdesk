@@ -58,7 +58,7 @@ func withCORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return
@@ -117,6 +117,34 @@ func (s *Server) handleSessionSub(w http.ResponseWriter, r *http.Request) {
 			"session":  sess,
 			"messages": s.Store.ListMessages(id),
 		})
+		return
+	}
+	if len(parts) == 1 && r.Method == http.MethodPatch {
+		var body struct {
+			Summary *string  `json:"summary"`
+			Skill   *string  `json:"skill"`
+			Tags    []string `json:"tags"`
+		}
+		if err := readJSON(r, &body); err != nil {
+			writeJSON(w, 400, map[string]string{"error": "invalid json"})
+			return
+		}
+		sess, ok := s.Store.UpdateSession(id, func(sess *store.Session) {
+			if body.Summary != nil {
+				sess.Summary = *body.Summary
+			}
+			if body.Skill != nil && *body.Skill != "" {
+				sess.Skill = *body.Skill
+			}
+			if body.Tags != nil {
+				sess.Tags = body.Tags
+			}
+		})
+		if !ok {
+			writeJSON(w, 404, map[string]string{"error": "not found"})
+			return
+		}
+		writeJSON(w, 200, sess)
 		return
 	}
 	if len(parts) == 2 && parts[1] == "messages" && r.Method == http.MethodGet {
