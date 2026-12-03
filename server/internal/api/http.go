@@ -37,6 +37,7 @@ type Server struct {
 	Hub         *hub.Hub
 	Store       store.Store
 	Users       *store.UserStore
+	Leads       *store.LeadStore
 	Roles       *store.RoleStore
 	Settings    *store.SettingsStore
 	RAG         *rag.Engine
@@ -58,6 +59,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/sessions", s.handleSessions)
 	mux.HandleFunc("/api/sessions/", s.handleSessionSub)
 	mux.HandleFunc("/api/leads", s.handleLeads)
+	mux.HandleFunc("/api/leads/", s.handleLeadItem)
 	mux.HandleFunc("/api/cs", s.handleCS)
 	mux.HandleFunc("/api/cs/groups", s.handleCSGroups)
 	mux.HandleFunc("/api/cs/groups/", s.handleCSGroupItem)
@@ -150,18 +152,94 @@ func (s *Server) handleLeads(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	all := s.filterSessionsForViewer(s.Store.ListSessions(), claims)
-	out := make([]store.Session, 0)
-	for _, sess := range all {
-		if strings.TrimSpace(sess.Phone) == "" &&
-			strings.TrimSpace(sess.LeadName) == "" &&
-			strings.TrimSpace(sess.Address) == "" &&
-			strings.TrimSpace(sess.ClientIP) == "" {
-			continue
-		}
-		out = append(out, sess)
+	if s.Leads == nil {
+		writeJSON(w, 200, []store.LeadUser{})
+		return
+	}
+	groupID, isAdmin := s.viewerGroup(claims)
+	var (
+		out []store.LeadUser
+		err error
+	)
+	if isAdmin {
+		out, err = s.Leads.List()
+	} else {
+		out, err = s.Leads.ListByGroup(groupID)
+	}
+	if err != nil {
+		writeJSON(w, 500, map[string]string{"error": err.Error()})
+		return
+	}
+	if out == nil {
+		out = []store.LeadUser{}
 	}
 	writeJSON(w, 200, out)
+}
+
+func (s *Server) handleLeadItem(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimPrefix(r.URL.Path, "/api/leads/")
+	id = strings.Trim(id, "/")
+	if id == "" || strings.Contains(id, "/") {
+		writeJSON(w, 404, map[string]string{"error": "not found"})
+		return
+	}
+	claims, ok := s.requireAuth(w, r, "admin", "cs")
+	if !ok {
+		return
+	}
+	if s.Leads == nil {
+		writeJSON(w, 503, map[string]string{"error": "leads store unavailable"})
+		return
+	}
+	lead, err := s.Leads.Get(id)
+	if err != nil {
+		writeJSON(w, 404, map[string]string{"error": "not found"})
+		return
+	}
+	groupID, isAdmin := s.viewerGroup(claims)
+	if !isAdmin && !store.LeadVisibleToGroup(*lead, groupID) {
+		writeJSON(w, 403, map[string]string{"error": "无权查看其他分组的留资"})
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		writeJSON(w, 200, lead)
+	case http.MethodPut, http.MethodPatch:
+		var body struct {
+			Name    string `json:"name"`
+			Phone   string `json:"phone"`
+			Address string `json:"address"`
+			GroupID string `json:"groupId"`
+		}
+		if err := readJSON(r, &body); err != nil {
+			writeJSON(w, 400, map[string]string{"error": "invalid json"})
+			return
+		}
+		updated, err := s.Leads.UpdateStaff(id, store.LeadUser{
+			Name:    body.Name,
+			Phone:   body.Phone,
+			Address: body.Address,
+			GroupID: body.GroupID,
+		}, isAdmin)
+		if err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		// Mirror edits onto the linked session (without re-upsert side effects).
+		if updated.SessionID != "" {
+			_, _ = s.Store.UpdateSession(updated.SessionID, func(sess *store.Session) {
+				sess.LeadName = updated.Name
+				sess.Phone = updated.Phone
+				sess.Address = updated.Address
+				if updated.Name != "" && (sess.UserName == "" || sess.UserName == "访客") {
+					sess.UserName = updated.Name
+				}
+			})
+		}
+		writeJSON(w, 200, updated)
+	default:
+		writeJSON(w, 405, map[string]string{"error": "method not allowed"})
+	}
 }
 
 func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {

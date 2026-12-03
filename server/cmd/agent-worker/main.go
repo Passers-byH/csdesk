@@ -47,7 +47,7 @@ func main() {
 	runCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	w := &worker.AgentWorker{Store: st, Bot: bot, Bus: bus}
+	w := &worker.AgentWorker{Store: st, Leads: store.NewLeadStore(pool), Bot: bot, Bus: bus}
 	log.Printf("agent-worker started")
 	w.Run(runCtx)
 }

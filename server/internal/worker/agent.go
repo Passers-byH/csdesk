@@ -15,6 +15,7 @@ import (
 
 type AgentWorker struct {
 	Store store.Store
+	Leads *store.LeadStore
 	Bot   *agent.Bot
 	Bus   *redisx.Bus
 }
@@ -136,4 +137,7 @@ func (w *AgentWorker) escalate(ctx context.Context, job *redisx.AgentJob, skill 
 		Ts:      time.Now().UnixMilli(),
 	}
 	_ = w.Bus.BroadcastCS(ctx, offer)
+	if w.Leads != nil {
+		_ = w.Leads.SyncSessionMeta(*sess, true)
+	}
 }

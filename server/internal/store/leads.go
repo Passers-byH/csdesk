@@ -1,0 +1,341 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+var (
+	ErrLeadNotFound = errors.New("lead not found")
+)
+
+// LeadUser is a durable CRM lead (留资用户), isolated by CS group.
+type LeadUser struct {
+	ID        string  `json:"id"`
+	SessionID string  `json:"sessionId,omitempty"`
+	UserID    string  `json:"userId,omitempty"`
+	GroupID   string  `json:"groupId"`
+	Name      string  `json:"name"`
+	Phone     string  `json:"phone"`
+	Address   string  `json:"address"`
+	ClientIP  string  `json:"clientIp,omitempty"`
+	UserLat   float64 `json:"userLat,omitempty"`
+	UserLng   float64 `json:"userLng,omitempty"`
+	Stage     string  `json:"stage,omitempty"`
+	CSID      string  `json:"csId,omitempty"`
+	CSName    string  `json:"csName,omitempty"`
+	CreatedAt int64   `json:"createdAt"`
+	UpdatedAt int64   `json:"updatedAt"`
+}
+
+func (l LeadUser) Complete() bool {
+	return strings.TrimSpace(l.Phone) != "" &&
+		strings.TrimSpace(l.Name) != "" &&
+		strings.TrimSpace(l.Address) != ""
+}
+
+// LeadVisibleToGroup is true when a CS in groupID may view the lead.
+func LeadVisibleToGroup(lead LeadUser, groupID string) bool {
+	return SameGroup(lead.GroupID, groupID)
+}
+
+type LeadStore struct {
+	pool *pgxpool.Pool
+}
+
+func NewLeadStore(pool *pgxpool.Pool) *LeadStore {
+	return &LeadStore{pool: pool}
+}
+
+func (l *LeadStore) ctx() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), 5*time.Second)
+}
+
+const leadSelectCols = `
+	id, session_id, user_id, group_id, name, phone, address, client_ip,
+	user_lat, user_lng, stage, cs_id, cs_name, created_at, updated_at`
+
+func scanLead(row interface{ Scan(dest ...any) error }) (*LeadUser, error) {
+	var lead LeadUser
+	err := row.Scan(
+		&lead.ID, &lead.SessionID, &lead.UserID, &lead.GroupID,
+		&lead.Name, &lead.Phone, &lead.Address, &lead.ClientIP,
+		&lead.UserLat, &lead.UserLng, &lead.Stage, &lead.CSID, &lead.CSName,
+		&lead.CreatedAt, &lead.UpdatedAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	lead.GroupID = NormalizeGroupID(lead.GroupID)
+	return &lead, nil
+}
+
+// ResolveLeadGroup picks the owning CS group for a lead from session + geo.
+func ResolveLeadGroup(sess Session, groups []CSGroup) string {
+	if g := strings.TrimSpace(sess.GroupID); g != "" && g != "general" {
+		return NormalizeGroupID(g)
+	}
+	if sess.UserLat != 0 || sess.UserLng != 0 {
+		ids := RankedGroupIDs(groups, sess.UserLat, sess.UserLng)
+		if len(ids) > 0 {
+			return NormalizeGroupID(ids[0])
+		}
+	}
+	if g := strings.TrimSpace(sess.Skill); g != "" {
+		return NormalizeGroupID(g)
+	}
+	return NormalizeGroupID(sess.GroupID)
+}
+
+// UpsertFromSession writes/merges lead fields into lead_users, bound to a CS group.
+func (l *LeadStore) UpsertFromSession(sess Session, groups []CSGroup) (*LeadUser, error) {
+	if strings.TrimSpace(sess.Phone) == "" &&
+		strings.TrimSpace(sess.LeadName) == "" &&
+		strings.TrimSpace(sess.Address) == "" &&
+		strings.TrimSpace(sess.ClientIP) == "" {
+		return nil, nil
+	}
+
+	ctx, cancel := l.ctx()
+	defer cancel()
+
+	existing, err := l.GetBySessionID(sess.ID)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().UnixMilli()
+	groupID := ResolveLeadGroup(sess, groups)
+
+	name := strings.TrimSpace(sess.LeadName)
+	if name == "" {
+		name = strings.TrimSpace(sess.UserName)
+	}
+
+	if existing != nil {
+		// Keep ownership group unless it was unset/general and we can resolve better.
+		if existing.GroupID != "" && existing.GroupID != "general" {
+			groupID = existing.GroupID
+		}
+		if v := strings.TrimSpace(sess.LeadName); v != "" {
+			existing.Name = v
+		} else if existing.Name == "" && name != "" {
+			existing.Name = name
+		}
+		if v := strings.TrimSpace(sess.Phone); v != "" {
+			existing.Phone = v
+		}
+		if v := strings.TrimSpace(sess.Address); v != "" {
+			existing.Address = v
+		}
+		if v := strings.TrimSpace(sess.ClientIP); v != "" {
+			existing.ClientIP = v
+		}
+		if sess.UserLat != 0 || sess.UserLng != 0 {
+			existing.UserLat = sess.UserLat
+			existing.UserLng = sess.UserLng
+		}
+		existing.UserID = sess.UserID
+		existing.Stage = sess.Stage
+		existing.CSID = sess.CSID
+		existing.CSName = sess.CSName
+		existing.GroupID = NormalizeGroupID(groupID)
+		existing.UpdatedAt = now
+		_, err = l.pool.Exec(ctx, `
+			UPDATE lead_users SET
+				user_id=$2, group_id=$3, name=$4, phone=$5, address=$6, client_ip=$7,
+				user_lat=$8, user_lng=$9, stage=$10, cs_id=$11, cs_name=$12, updated_at=$13
+			WHERE id=$1`,
+			existing.ID, existing.UserID, existing.GroupID, existing.Name, existing.Phone,
+			existing.Address, existing.ClientIP, existing.UserLat, existing.UserLng,
+			existing.Stage, existing.CSID, existing.CSName, existing.UpdatedAt,
+		)
+		if err != nil {
+			return nil, err
+		}
+		return existing, nil
+	}
+
+	lead := &LeadUser{
+		ID:        uuid.NewString(),
+		SessionID: sess.ID,
+		UserID:    sess.UserID,
+		GroupID:   NormalizeGroupID(groupID),
+		Name:      name,
+		Phone:     strings.TrimSpace(sess.Phone),
+		Address:   strings.TrimSpace(sess.Address),
+		ClientIP:  strings.TrimSpace(sess.ClientIP),
+		UserLat:   sess.UserLat,
+		UserLng:   sess.UserLng,
+		Stage:     sess.Stage,
+		CSID:      sess.CSID,
+		CSName:    sess.CSName,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	if lead.CreatedAt == 0 && sess.CreatedAt > 0 {
+		lead.CreatedAt = sess.CreatedAt
+	}
+	_, err = l.pool.Exec(ctx, `
+		INSERT INTO lead_users (
+			id, session_id, user_id, group_id, name, phone, address, client_ip,
+			user_lat, user_lng, stage, cs_id, cs_name, created_at, updated_at
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+		ON CONFLICT (session_id) WHERE session_id <> '' DO UPDATE SET
+			user_id=EXCLUDED.user_id,
+			group_id=CASE
+				WHEN lead_users.group_id <> '' AND lead_users.group_id <> 'general'
+				THEN lead_users.group_id ELSE EXCLUDED.group_id END,
+			name=CASE WHEN EXCLUDED.name <> '' THEN EXCLUDED.name ELSE lead_users.name END,
+			phone=CASE WHEN EXCLUDED.phone <> '' THEN EXCLUDED.phone ELSE lead_users.phone END,
+			address=CASE WHEN EXCLUDED.address <> '' THEN EXCLUDED.address ELSE lead_users.address END,
+			client_ip=CASE WHEN EXCLUDED.client_ip <> '' THEN EXCLUDED.client_ip ELSE lead_users.client_ip END,
+			user_lat=CASE WHEN EXCLUDED.user_lat <> 0 OR EXCLUDED.user_lng <> 0 THEN EXCLUDED.user_lat ELSE lead_users.user_lat END,
+			user_lng=CASE WHEN EXCLUDED.user_lat <> 0 OR EXCLUDED.user_lng <> 0 THEN EXCLUDED.user_lng ELSE lead_users.user_lng END,
+			stage=EXCLUDED.stage,
+			cs_id=EXCLUDED.cs_id,
+			cs_name=EXCLUDED.cs_name,
+			updated_at=EXCLUDED.updated_at
+		`,
+		lead.ID, lead.SessionID, lead.UserID, lead.GroupID, lead.Name, lead.Phone, lead.Address,
+		lead.ClientIP, lead.UserLat, lead.UserLng, lead.Stage, lead.CSID, lead.CSName,
+		lead.CreatedAt, lead.UpdatedAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	// Re-read in case ON CONFLICT updated an existing row with different id.
+	if out, e := l.GetBySessionID(sess.ID); e == nil && out != nil {
+		return out, nil
+	}
+	return lead, nil
+}
+
+// SyncSessionMeta refreshes stage/CS/group on the lead linked to a session.
+func (l *LeadStore) SyncSessionMeta(sess Session, forceGroup bool) error {
+	ctx, cancel := l.ctx()
+	defer cancel()
+	now := time.Now().UnixMilli()
+	groupID := NormalizeGroupID(sess.GroupID)
+	if groupID == "general" {
+		groupID = NormalizeGroupID(sess.Skill)
+	}
+	if forceGroup {
+		_, err := l.pool.Exec(ctx, `
+			UPDATE lead_users SET
+				group_id=$2, stage=$3, cs_id=$4, cs_name=$5, user_id=$6, updated_at=$7
+			WHERE session_id=$1`,
+			sess.ID, groupID, sess.Stage, sess.CSID, sess.CSName, sess.UserID, now,
+		)
+		return err
+	}
+	_, err := l.pool.Exec(ctx, `
+		UPDATE lead_users SET
+			group_id=CASE
+				WHEN group_id <> '' AND group_id <> 'general' THEN group_id
+				ELSE $2 END,
+			stage=$3, cs_id=$4, cs_name=$5, user_id=$6, updated_at=$7
+		WHERE session_id=$1`,
+		sess.ID, groupID, sess.Stage, sess.CSID, sess.CSName, sess.UserID, now,
+	)
+	return err
+}
+
+func (l *LeadStore) Get(id string) (*LeadUser, error) {
+	ctx, cancel := l.ctx()
+	defer cancel()
+	row := l.pool.QueryRow(ctx, `SELECT `+leadSelectCols+` FROM lead_users WHERE id=$1`, id)
+	lead, err := scanLead(row)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrLeadNotFound
+	}
+	return lead, err
+}
+
+func (l *LeadStore) GetBySessionID(sessionID string) (*LeadUser, error) {
+	if strings.TrimSpace(sessionID) == "" {
+		return nil, nil
+	}
+	ctx, cancel := l.ctx()
+	defer cancel()
+	row := l.pool.QueryRow(ctx, `SELECT `+leadSelectCols+` FROM lead_users WHERE session_id=$1`, sessionID)
+	lead, err := scanLead(row)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	return lead, err
+}
+
+func (l *LeadStore) List() ([]LeadUser, error) {
+	ctx, cancel := l.ctx()
+	defer cancel()
+	rows, err := l.pool.Query(ctx, `SELECT `+leadSelectCols+` FROM lead_users ORDER BY updated_at DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]LeadUser, 0)
+	for rows.Next() {
+		lead, err := scanLead(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *lead)
+	}
+	return out, rows.Err()
+}
+
+func (l *LeadStore) ListByGroup(groupID string) ([]LeadUser, error) {
+	groupID = NormalizeGroupID(groupID)
+	ctx, cancel := l.ctx()
+	defer cancel()
+	rows, err := l.pool.Query(ctx,
+		`SELECT `+leadSelectCols+` FROM lead_users WHERE group_id=$1 ORDER BY updated_at DESC`,
+		groupID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]LeadUser, 0)
+	for rows.Next() {
+		lead, err := scanLead(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *lead)
+	}
+	return out, rows.Err()
+}
+
+// UpdateStaff merges staff edits; optionally reassigns group (admin).
+func (l *LeadStore) UpdateStaff(id string, patch LeadUser, allowGroupChange bool) (*LeadUser, error) {
+	existing, err := l.Get(id)
+	if err != nil {
+		return nil, err
+	}
+	existing.Name = strings.TrimSpace(patch.Name)
+	existing.Phone = strings.TrimSpace(patch.Phone)
+	existing.Address = strings.TrimSpace(patch.Address)
+	if allowGroupChange && strings.TrimSpace(patch.GroupID) != "" {
+		existing.GroupID = NormalizeGroupID(patch.GroupID)
+	}
+	existing.UpdatedAt = time.Now().UnixMilli()
+
+	ctx, cancel := l.ctx()
+	defer cancel()
+	_, err = l.pool.Exec(ctx, `
+		UPDATE lead_users SET name=$2, phone=$3, address=$4, group_id=$5, updated_at=$6
+		WHERE id=$1`,
+		existing.ID, existing.Name, existing.Phone, existing.Address, existing.GroupID, existing.UpdatedAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	return existing, nil
+}

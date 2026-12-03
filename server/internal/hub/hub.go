@@ -45,6 +45,7 @@ type Hub struct {
 	byCS    map[string]string  // csID -> connID
 
 	Store    store.Store
+	Leads    *store.LeadStore
 	RAG      *rag.Engine
 	Bot      *agent.Bot
 	Bus      *redisx.Bus
@@ -667,6 +668,7 @@ func (h *Hub) escalateSession(sessionID, skill, note string) {
 	})
 
 	h.notifyGroupOffer(sess, "new_queue")
+	h.syncLeadFromSession(sess, true)
 	h.tryAutoAssign(sessionID)
 }
 
@@ -811,6 +813,8 @@ func (h *Hub) assignToCSOpts(sessionID, csID string, opts assignOpts) error {
 		Meta:    map[string]any{"session": sess, "queue": h.queueSnapshot()},
 		Ts:      time.Now().UnixMilli(),
 	})
+	// Lead ownership follows the receiving CS group.
+	h.syncLeadFromSession(sess, true)
 	return nil
 }
 

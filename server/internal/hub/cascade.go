@@ -89,6 +89,8 @@ func (h *Hub) advanceCascade(sessionID string) {
 	})
 
 	h.notifyGroupOffer(sess, "cascade_offer")
+	// Cascade moves session offer; keep lead ownership on original group (forceGroup=false).
+	h.syncLeadFromSession(sess, false)
 	h.tryAutoAssign(sessionID)
 }
 
@@ -153,7 +155,7 @@ func (h *Hub) notifyAdminCS(env protocol.Envelope) {
 	}
 }
 
-// UpdateLead merges visitor lead fields into the session.
+// UpdateLead merges visitor lead fields into the session and upserts 留资用户.
 func (h *Hub) UpdateLead(sessionID string, lead store.Session) (*store.Session, error) {
 	sess, ok := h.Store.UpdateSession(sessionID, func(s *store.Session) {
 		if v := strings.TrimSpace(lead.LeadName); v != "" {
@@ -179,7 +181,20 @@ func (h *Hub) UpdateLead(sessionID string, lead store.Session) (*store.Session, 
 	if !ok {
 		return nil, fmt.Errorf("会话不存在")
 	}
+	if h.Leads != nil {
+		if _, err := h.Leads.UpsertFromSession(*sess, h.Store.ListGroups()); err != nil {
+			return nil, fmt.Errorf("写入留资用户失败: %w", err)
+		}
+	}
 	return sess, nil
+}
+
+// syncLeadFromSession refreshes the linked 留资用户 row after routing/assign.
+func (h *Hub) syncLeadFromSession(sess *store.Session, forceGroup bool) {
+	if h.Leads == nil || sess == nil {
+		return
+	}
+	_ = h.Leads.SyncSessionMeta(*sess, forceGroup)
 }
 
 func (h *Hub) leadPrompt(sess *store.Session) string {

@@ -8,6 +8,7 @@ import type {
   EmbedStatus,
   ChatMessage,
   KnowledgeDoc,
+  LeadUser,
   LLMSettings,
   LLMSettingsResponse,
   RagHit,
@@ -69,7 +70,15 @@ export const api = {
     req<AppUser>(`/api/users/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),
   deleteUser: (id: string) => req<{ ok: boolean }>(`/api/users/${id}`, { method: 'DELETE' }),
   sessions: () => req<Session[]>('/api/sessions'),
-  leads: () => req<Session[]>('/api/leads'),
+  leads: () => req<LeadUser[]>('/api/leads'),
+  updateLeadUser: (
+    id: string,
+    payload: { name?: string; phone?: string; address?: string; groupId?: string },
+  ) =>
+    req<LeadUser>(`/api/leads/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
   updateLeadAsStaff: (
     sessionId: string,
     payload: {

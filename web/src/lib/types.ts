@@ -146,6 +146,24 @@ export interface ReindexResult {
   status: EmbedStatus
 }
 
+export interface LeadUser {
+  id: string
+  sessionId?: string
+  userId?: string
+  groupId: string
+  name: string
+  phone: string
+  address: string
+  clientIp?: string
+  userLat?: number
+  userLng?: number
+  stage?: Stage | string
+  csId?: string
+  csName?: string
+  createdAt: number
+  updatedAt: number
+}
+
 export interface AppUser {
   id: string
   username: string

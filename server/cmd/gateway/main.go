@@ -49,6 +49,7 @@ func main() {
 
 	st := store.NewPGStore(pool)
 	users := store.NewUserStore(pool)
+	leads := store.NewLeadStore(pool)
 	if err := store.SeedUsers(users, st); err != nil {
 		log.Fatalf("seed users: %v", err)
 	}
@@ -63,6 +64,7 @@ func main() {
 	h := hub.New(st, engine, llmClient, bus)
 	settings := store.NewSettingsStore(pool)
 	h.Settings = settings
+	h.Leads = leads
 
 	runCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -73,6 +75,7 @@ func main() {
 		Hub:         h,
 		Store:       st,
 		Users:       users,
+		Leads:       leads,
 		Roles:       store.NewRoleStore(pool),
 		Settings:    settings,
 		RAG:         engine,
