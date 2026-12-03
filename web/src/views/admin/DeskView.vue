@@ -519,11 +519,19 @@ onMounted(() => {
   flex: 0 0 auto;
 }
 
+.desk {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: calc(100dvh - 2.5rem);
+}
+
 .board {
   display: grid;
   grid-template-columns: 280px minmax(0, 1fr) 280px;
   gap: 0.85rem;
-  min-height: calc(100dvh - 190px);
+  flex: 1;
+  min-height: 0;
 }
 
 .col {
@@ -532,8 +540,10 @@ onMounted(() => {
   border-radius: var(--radius);
   padding: 0.85rem;
   min-height: 0;
+  max-height: 100%;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
 }
 
 .col h3 {

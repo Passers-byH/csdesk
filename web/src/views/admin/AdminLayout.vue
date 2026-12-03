@@ -95,9 +95,10 @@ onUnmounted(() => sock?.close())
 
 <style scoped>
 .admin {
-  min-height: 100dvh;
+  height: 100dvh;
   display: grid;
   grid-template-columns: 240px 1fr;
+  overflow: hidden;
 }
 
 .side {
@@ -191,8 +192,10 @@ nav {
 }
 
 .main {
-  padding: 1.25rem 1.35rem 2rem;
+  padding: 1.25rem 1.35rem 1rem;
   min-width: 0;
+  min-height: 0;
+  overflow: hidden;
 }
 
 @media (max-width: 860px) {
