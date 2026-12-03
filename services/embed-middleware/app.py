@@ -9,8 +9,11 @@ Third-party style vector compute service:
 
 from __future__ import annotations
 
+import hashlib
 import json
+import math
 import os
+import re
 import threading
 import time
 from typing import Any
@@ -32,10 +35,12 @@ UPSTREAM_EMBED_BASE = os.getenv(
 UPSTREAM_EMBED_KEY = os.getenv("EMBED_UPSTREAM_KEY", os.getenv("LLM_API_KEY", ""))
 UPSTREAM_EMBED_MODEL = os.getenv("EMBED_UPSTREAM_MODEL", "text-embedding-v2")
 EMBED_DIM = int(os.getenv("EMBED_DIM", "1536"))
+ALLOW_LOCAL_EMBED = os.getenv("EMBED_ALLOW_LOCAL", "1") not in ("0", "false", "False")
 LISTEN_HOST = os.getenv("EMBED_HOST", "0.0.0.0")
 LISTEN_PORT = int(os.getenv("EMBED_PORT", "3861"))
 
 app = FastAPI(title="CSDesk Embed Middleware", version="1.0.0")
+_TOKEN_RE = re.compile(r"[\u4e00-\u9fff]|[A-Za-z0-9_]+")
 
 
 def db_connect():
@@ -74,12 +79,39 @@ def ensure_schema() -> None:
         conn.commit()
 
 
+def _local_embed(text: str) -> list[float]:
+    """Deterministic sparse hashing embedder used when upstream key is absent."""
+    vec = [0.0] * EMBED_DIM
+    tokens = _TOKEN_RE.findall(text.lower())
+    if not tokens:
+        tokens = ["empty"]
+    for tok in tokens:
+        digest = hashlib.sha256(tok.encode("utf-8")).digest()
+        idx = int.from_bytes(digest[:4], "little") % EMBED_DIM
+        sign = 1.0 if digest[4] % 2 == 0 else -1.0
+        weight = 1.0 + (digest[5] / 255.0)
+        vec[idx] += sign * weight
+        # bigrams for Chinese/Latin continuity
+        if len(tok) >= 2:
+            for i in range(len(tok) - 1):
+                bg = tok[i : i + 2]
+                d2 = hashlib.sha256(bg.encode("utf-8")).digest()
+                j = int.from_bytes(d2[:4], "little") % EMBED_DIM
+                s2 = 1.0 if d2[4] % 2 == 0 else -1.0
+                vec[j] += 0.5 * s2
+    norm = math.sqrt(sum(v * v for v in vec)) or 1.0
+    return [v / norm for v in vec]
+
+
 def embed_texts(texts: list[str]) -> list[list[float]]:
     if not UPSTREAM_EMBED_KEY:
-        raise HTTPException(
-            status_code=503,
-            detail="EMBED_UPSTREAM_KEY / LLM_API_KEY not configured for embedding middleware",
-        )
+        if not ALLOW_LOCAL_EMBED:
+            raise HTTPException(
+                status_code=503,
+                detail="EMBED_UPSTREAM_KEY / LLM_API_KEY not configured for embedding middleware",
+            )
+        return [_local_embed(t) for t in texts]
+
     payload = {"model": UPSTREAM_EMBED_MODEL, "input": texts if len(texts) > 1 else texts[0]}
     with httpx.Client(timeout=60.0) as client:
         resp = client.post(
@@ -111,6 +143,12 @@ def embed_texts(texts: list[str]) -> list[list[float]]:
     return out
 
 
+def active_model_name() -> str:
+    if UPSTREAM_EMBED_KEY:
+        return UPSTREAM_EMBED_MODEL
+    return "local-hashing-v1"
+
+
 class EmbedIn(BaseModel):
     input: str | list[str]
     model: str | None = None
@@ -138,7 +176,7 @@ def on_startup() -> None:
 
 @app.get("/health")
 def health() -> dict[str, Any]:
-    ready = bool(UPSTREAM_EMBED_KEY)
+    ready = bool(UPSTREAM_EMBED_KEY) or ALLOW_LOCAL_EMBED
     with db_connect() as conn:
         with conn.cursor() as cur:
             cur.execute("SELECT COUNT(*), COUNT(embedding) FROM kb_vectors")
@@ -146,10 +184,11 @@ def health() -> dict[str, Any]:
     return {
         "ok": True,
         "service": "embed-middleware",
-        "upstream": UPSTREAM_EMBED_BASE,
-        "model": UPSTREAM_EMBED_MODEL,
+        "upstream": UPSTREAM_EMBED_BASE if UPSTREAM_EMBED_KEY else "local",
+        "model": active_model_name(),
         "dim": EMBED_DIM,
         "ready": ready,
+        "mode": "upstream" if UPSTREAM_EMBED_KEY else "local",
         "vectors": {"total": total, "embedded": embedded},
     }
 
@@ -163,7 +202,7 @@ def embeddings(body: EmbedIn) -> dict[str, Any]:
     vecs = embed_texts(texts)
     return {
         "object": "list",
-        "model": body.model or UPSTREAM_EMBED_MODEL,
+        "model": body.model or active_model_name(),
         "data": [{"object": "embedding", "index": i, "embedding": v} for i, v in enumerate(vecs)],
     }
 
@@ -195,7 +234,7 @@ def index_doc(body: IndexIn) -> dict[str, Any]:
                     body.content,
                     body.tags or [],
                     format_vector(vec),
-                    UPSTREAM_EMBED_MODEL,
+                    active_model_name(),
                     now,
                 ),
             )
@@ -206,10 +245,10 @@ def index_doc(body: IndexIn) -> dict[str, Any]:
                 SET embedding=%s::vector, embedding_model=%s, embedded_at=%s
                 WHERE id=%s
                 """,
-                (format_vector(vec), UPSTREAM_EMBED_MODEL, now, body.doc_id),
+                (format_vector(vec), active_model_name(), now, body.doc_id),
             )
         conn.commit()
-    return {"ok": True, "doc_id": body.doc_id, "model": UPSTREAM_EMBED_MODEL, "dim": EMBED_DIM}
+    return {"ok": True, "doc_id": body.doc_id, "model": active_model_name(), "dim": EMBED_DIM}
 
 
 @app.delete("/v1/index/{doc_id}")
@@ -260,7 +299,7 @@ def search(body: SearchIn) -> dict[str, Any]:
                 "score": float(score),
             }
         )
-    return {"hits": hits, "model": UPSTREAM_EMBED_MODEL}
+    return {"hits": hits, "model": active_model_name()}
 
 
 @app.post("/v1/reindex")
