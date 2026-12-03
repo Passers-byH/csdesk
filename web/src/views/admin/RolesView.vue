@@ -17,8 +17,13 @@ const form = ref({
   groupId: 'general',
   newGroupId: '',
   newGroupName: '',
+  newGroupLat: '',
+  newGroupLng: '',
   enabled: true,
 })
+
+const cascadeTimeoutSec = ref(30)
+const groupGeo = ref<Record<string, { lat: string; lng: string }>>({})
 
 const baseRoleLabel: Record<AccountRole, string> = {
   user: '普通用户',
@@ -41,9 +46,22 @@ async function load() {
   loading.value = true
   error.value = ''
   try {
-    const [r, g] = await Promise.all([api.roles(), api.csGroups()])
+    const [r, g, settings] = await Promise.all([
+      api.roles(),
+      api.csGroups(),
+      api.cascadeSettings().catch(() => ({ cascadeTimeoutSec: 30 })),
+    ])
     roles.value = r
     groups.value = g
+    cascadeTimeoutSec.value = settings.cascadeTimeoutSec || 30
+    const next: Record<string, { lat: string; lng: string }> = {}
+    for (const item of g) {
+      next[item.id] = {
+        lat: item.lat != null ? String(item.lat) : '',
+        lng: item.lng != null ? String(item.lng) : '',
+      }
+    }
+    groupGeo.value = next
   } catch (e) {
     error.value = e instanceof Error ? e.message : '加载失败'
   } finally {
@@ -60,6 +78,8 @@ function reset() {
     groupId: 'general',
     newGroupId: '',
     newGroupName: '',
+    newGroupLat: '',
+    newGroupLng: '',
     enabled: true,
   }
 }
@@ -73,6 +93,8 @@ function edit(role: AppRole) {
     groupId: role.groupId || 'general',
     newGroupId: '',
     newGroupName: '',
+    newGroupLat: '',
+    newGroupLng: '',
     enabled: role.enabled,
   }
 }
@@ -81,12 +103,36 @@ async function ensureGroup() {
   const id = form.value.newGroupId.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '')
   const name = form.value.newGroupName.trim() || form.value.name.trim()
   if (!id) return form.value.groupId
-  await api.createCSGroup({ id, name: name || id })
+  await api.createCSGroup({
+    id,
+    name: name || id,
+    lat: Number(form.value.newGroupLat) || 0,
+    lng: Number(form.value.newGroupLng) || 0,
+  })
   form.value.groupId = id
   form.value.newGroupId = ''
   form.value.newGroupName = ''
+  form.value.newGroupLat = ''
+  form.value.newGroupLng = ''
   groups.value = await api.csGroups()
   return id
+}
+
+async function saveGroupGeo(g: CSGroup) {
+  const geo = groupGeo.value[g.id] || { lat: '', lng: '' }
+  await api.updateCSGroup(g.id, {
+    name: g.name,
+    lat: Number(geo.lat) || 0,
+    lng: Number(geo.lng) || 0,
+  })
+  notice.value = `已更新分组坐标：${g.name}`
+  await load()
+}
+
+async function saveCascade() {
+  const res = await api.saveCascadeSettings(Number(cascadeTimeoutSec.value) || 30)
+  cascadeTimeoutSec.value = res.cascadeTimeoutSec
+  notice.value = `级联等待已设为 ${res.cascadeTimeoutSec} 秒`
 }
 
 async function save() {
@@ -156,7 +202,7 @@ onMounted(load)
     <header class="head">
       <div>
         <h2>角色分组</h2>
-        <p>按角色绑定客服分组：管理员可见全部组员，普通客服仅见本组。</p>
+        <p>按角色绑定客服分组；分组坐标用于广告留资就近推送，超时级联下一近邻组。</p>
       </div>
       <button class="btn btn-ghost" type="button" @click="load">刷新</button>
     </header>
@@ -206,6 +252,14 @@ onMounted(load)
               新分组名称
               <input v-model="form.newGroupName" class="field" placeholder="VIP 组" />
             </label>
+            <label>
+              纬度
+              <input v-model="form.newGroupLat" class="field" placeholder="31.2304" />
+            </label>
+            <label>
+              经度
+              <input v-model="form.newGroupLng" class="field" placeholder="121.4737" />
+            </label>
           </div>
           <label class="check">
             <input v-model="form.enabled" type="checkbox" />
@@ -248,6 +302,35 @@ onMounted(load)
         <p v-if="!filtered.length && !loading" class="empty">暂无角色</p>
       </section>
     </div>
+
+    <section class="panel geo">
+      <h3>分组坐标与级联等待</h3>
+      <p class="hint">留资用户按距离推送到最近组；该组超时未接待则推送下一近邻组。</p>
+      <form class="cascade" @submit.prevent="saveCascade">
+        <label>
+          级联等待（秒）
+          <input v-model.number="cascadeTimeoutSec" class="field" type="number" min="5" max="600" />
+        </label>
+        <button class="btn btn-primary" type="submit">保存等待时间</button>
+      </form>
+      <article v-for="g in groups" :key="g.id" class="row-card">
+        <div class="top">
+          <strong>{{ g.name }}</strong>
+          <span class="code">{{ g.id }}</span>
+        </div>
+        <div v-if="groupGeo[g.id]" class="geo-fields">
+          <label>
+            纬度
+            <input v-model="groupGeo[g.id].lat" class="field" placeholder="纬度" />
+          </label>
+          <label>
+            经度
+            <input v-model="groupGeo[g.id].lng" class="field" placeholder="经度" />
+          </label>
+          <button class="btn btn-ghost" type="button" @click="saveGroupGeo(g)">保存坐标</button>
+        </div>
+      </article>
+    </section>
   </div>
 </template>
 
@@ -403,5 +486,51 @@ onMounted(load)
 .empty {
   margin: 0;
   color: var(--muted);
+}
+
+.geo {
+  margin-top: 1rem;
+}
+
+.geo .hint {
+  margin: 0 0 0.75rem;
+  color: var(--muted);
+  font-size: 0.86rem;
+}
+
+.cascade {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+  align-items: end;
+  margin-bottom: 0.85rem;
+}
+
+.cascade label {
+  display: grid;
+  gap: 0.3rem;
+  font-size: 0.86rem;
+  color: var(--muted);
+}
+
+.geo-fields {
+  display: grid;
+  grid-template-columns: 1fr 1fr auto;
+  gap: 0.55rem;
+  align-items: end;
+  margin-top: 0.55rem;
+}
+
+.geo-fields label {
+  display: grid;
+  gap: 0.3rem;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+@media (max-width: 720px) {
+  .geo-fields {
+    grid-template-columns: 1fr;
+  }
 }
 </style>

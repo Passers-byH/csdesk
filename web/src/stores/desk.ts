@@ -199,6 +199,14 @@ export const useDeskStore = defineStore('desk', {
       }
       if (env.type === 'escalate' && env.meta?.session) {
         const sess = env.meta.session as Session
+        const offeredGroup = String(env.meta.groupId || sess.groupId || '')
+        if (
+          !this.isAdminViewer &&
+          offeredGroup &&
+          offeredGroup !== this.currentGroupId
+        ) {
+          return
+        }
         this.upsertSession(sess)
         if (Array.isArray(env.meta.queue)) this.queue = env.meta.queue as Session[]
       }

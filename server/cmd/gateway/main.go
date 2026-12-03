@@ -61,16 +61,20 @@ func main() {
 	embed := embedclient.New()
 	engine := rag.NewEngine(pool, embed)
 	h := hub.New(st, engine, llmClient, bus)
+	settings := store.NewSettingsStore(pool)
+	h.Settings = settings
 
 	runCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	h.StartOutboxConsumer(runCtx)
+	h.StartCascadeWatcher(runCtx)
 
 	apiSrv := &api.Server{
 		Hub:         h,
 		Store:       st,
 		Users:       users,
 		Roles:       store.NewRoleStore(pool),
+		Settings:    settings,
 		RAG:         engine,
 		LLM:         llmClient,
 		LLMSettings: llmSettings,

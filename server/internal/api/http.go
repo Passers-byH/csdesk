@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -18,11 +19,26 @@ import (
 	"github.com/csdesk/im-server/internal/store"
 )
 
+func requestIP(r *http.Request) string {
+	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+		return strings.TrimSpace(strings.Split(xff, ",")[0])
+	}
+	if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
+		return xri
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
 type Server struct {
 	Hub         *hub.Hub
 	Store       store.Store
 	Users       *store.UserStore
 	Roles       *store.RoleStore
+	Settings    *store.SettingsStore
 	RAG         *rag.Engine
 	LLM         *llm.Client
 	LLMSettings *llm.SettingsStore
@@ -43,9 +59,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/sessions/", s.handleSessionSub)
 	mux.HandleFunc("/api/cs", s.handleCS)
 	mux.HandleFunc("/api/cs/groups", s.handleCSGroups)
+	mux.HandleFunc("/api/cs/groups/", s.handleCSGroupItem)
 	mux.HandleFunc("/api/roles", s.handleRoles)
 	mux.HandleFunc("/api/roles/", s.handleRoleItem)
 	mux.HandleFunc("/api/queue", s.handleQueue)
+	mux.HandleFunc("/api/settings/cascade", s.handleCascadeSettings)
 	if s.WSHandler != nil {
 		mux.HandleFunc("/ws", s.WSHandler)
 	}
@@ -273,6 +291,52 @@ func (s *Server) handleSessionSub(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, sess)
 		return
 	}
+	if len(parts) == 2 && parts[1] == "lead" && r.Method == http.MethodPost {
+		// Visitor lead capture (phone / name / address / geo). Session owner or staff.
+		var body struct {
+			LeadName string  `json:"leadName"`
+			Phone    string  `json:"phone"`
+			Address  string  `json:"address"`
+			UserLat  float64 `json:"userLat"`
+			UserLng  float64 `json:"userLng"`
+			UserID   string  `json:"userId"`
+		}
+		if err := readJSON(r, &body); err != nil {
+			writeJSON(w, 400, map[string]string{"error": "invalid json"})
+			return
+		}
+		sess, ok := s.Store.GetSession(id)
+		if !ok {
+			writeJSON(w, 404, map[string]string{"error": "not found"})
+			return
+		}
+		if claims, err := s.claimsFromRequest(r); err == nil {
+			if claims.Role == "admin" || claims.Role == "cs" {
+				// staff ok
+			} else if claims.UserID != "" && claims.UserID != sess.UserID {
+				writeJSON(w, 403, map[string]string{"error": "forbidden"})
+				return
+			}
+		} else if body.UserID == "" || body.UserID != sess.UserID {
+			writeJSON(w, 401, map[string]string{"error": "unauthorized"})
+			return
+		}
+		ip := requestIP(r)
+		out, err := s.Hub.UpdateLead(id, store.Session{
+			LeadName: body.LeadName,
+			Phone:    body.Phone,
+			Address:  body.Address,
+			UserLat:  body.UserLat,
+			UserLng:  body.UserLng,
+			ClientIP: ip,
+		})
+		if err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, out)
+		return
+	}
 	if len(parts) == 2 && parts[1] == "messages" && r.Method == http.MethodPost {
 		claims, ok := s.requireAuth(w, r, "admin", "cs")
 		if !ok {
@@ -342,8 +406,10 @@ func (s *Server) handleCSGroups(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var body struct {
-			ID   string `json:"id"`
-			Name string `json:"name"`
+			ID   string  `json:"id"`
+			Name string  `json:"name"`
+			Lat  float64 `json:"lat"`
+			Lng  float64 `json:"lng"`
 		}
 		if err := readJSON(r, &body); err != nil {
 			writeJSON(w, 400, map[string]string{"error": "invalid json"})
@@ -354,7 +420,99 @@ func (s *Server) handleCSGroups(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 400, map[string]string{"error": err.Error()})
 			return
 		}
+		if body.Lat != 0 || body.Lng != 0 {
+			if updated, err := s.Store.UpdateGroup(g.ID, body.Name, body.Lat, body.Lng); err == nil {
+				g = updated
+			}
+		}
 		writeJSON(w, 200, g)
+	default:
+		writeJSON(w, 405, map[string]string{"error": "method not allowed"})
+	}
+}
+
+func (s *Server) handleCSGroupItem(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireAuth(w, r, "admin"); !ok {
+		return
+	}
+	id := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/cs/groups/"), "/")
+	if id == "" {
+		writeJSON(w, 404, map[string]string{"error": "not found"})
+		return
+	}
+	if r.Method != http.MethodPut && r.Method != http.MethodPatch {
+		writeJSON(w, 405, map[string]string{"error": "method not allowed"})
+		return
+	}
+	var body struct {
+		Name *string  `json:"name"`
+		Lat  *float64 `json:"lat"`
+		Lng  *float64 `json:"lng"`
+	}
+	if err := readJSON(r, &body); err != nil {
+		writeJSON(w, 400, map[string]string{"error": "invalid json"})
+		return
+	}
+	var cur *store.CSGroup
+	for _, g := range s.Store.ListGroups() {
+		if g.ID == id {
+			cp := g
+			cur = &cp
+			break
+		}
+	}
+	if cur == nil {
+		writeJSON(w, 404, map[string]string{"error": "not found"})
+		return
+	}
+	name := cur.Name
+	lat, lng := cur.Lat, cur.Lng
+	if body.Name != nil {
+		name = *body.Name
+	}
+	if body.Lat != nil {
+		lat = *body.Lat
+	}
+	if body.Lng != nil {
+		lng = *body.Lng
+	}
+	g, err := s.Store.UpdateGroup(id, name, lat, lng)
+	if err != nil {
+		writeJSON(w, 400, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, 200, g)
+}
+
+func (s *Server) handleCascadeSettings(w http.ResponseWriter, r *http.Request) {
+	if s.Settings == nil {
+		writeJSON(w, 500, map[string]string{"error": "settings unavailable"})
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		if _, ok := s.requireAuth(w, r, "admin", "cs"); !ok {
+			return
+		}
+		writeJSON(w, 200, map[string]any{
+			"cascadeTimeoutSec": s.Settings.CascadeTimeoutSec(),
+		})
+	case http.MethodPut, http.MethodPatch:
+		if _, ok := s.requireAuth(w, r, "admin"); !ok {
+			return
+		}
+		var body struct {
+			CascadeTimeoutSec int `json:"cascadeTimeoutSec"`
+		}
+		if err := readJSON(r, &body); err != nil {
+			writeJSON(w, 400, map[string]string{"error": "invalid json"})
+			return
+		}
+		if err := s.Settings.SetCascadeTimeoutSec(body.CascadeTimeoutSec); err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"cascadeTimeoutSec": s.Settings.CascadeTimeoutSec()})
 	default:
 		writeJSON(w, 405, map[string]string{"error": "method not allowed"})
 	}

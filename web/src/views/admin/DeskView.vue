@@ -423,6 +423,19 @@ onMounted(() => {
             <div class="kv"><span>状态</span><strong>{{ stageLabel[desk.active.stage] }}</strong></div>
             <div class="kv"><span>消息数</span><strong>{{ desk.active.messageCount }}</strong></div>
             <div class="kv"><span>创建时间</span><strong>{{ formatTime(desk.active.createdAt) }}</strong></div>
+            <div class="kv"><span>留资姓名</span><strong>{{ desk.active.leadName || '未填' }}</strong></div>
+            <div class="kv"><span>手机号</span><strong>{{ desk.active.phone || '未填' }}</strong></div>
+            <div class="kv"><span>地址</span><strong>{{ desk.active.address || '未填' }}</strong></div>
+            <div class="kv"><span>IP</span><strong>{{ desk.active.clientIp || '—' }}</strong></div>
+            <div class="kv">
+              <span>坐标</span>
+              <strong>
+                <template v-if="desk.active.userLat || desk.active.userLng">
+                  {{ desk.active.userLat }}, {{ desk.active.userLng }}
+                </template>
+                <template v-else>—</template>
+              </strong>
+            </div>
             <label class="meta-label">
               客服分组
               <select

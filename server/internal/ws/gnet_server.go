@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -176,6 +177,13 @@ func (s *GnetServer) upgrade(ctx *gnetConn, data []byte) ([]byte, error) {
 		ctx.role = role
 	}
 
+	remoteIP := ""
+	if ctx.gc != nil {
+		remoteIP = ctx.gc.RemoteAddr().String()
+		if host, _, err := net.SplitHostPort(remoteIP); err == nil {
+			remoteIP = host
+		}
+	}
 	client := &hub.Client{
 		Conn:     ctx,
 		UserID:   ctx.userID,
@@ -185,6 +193,7 @@ func (s *GnetServer) upgrade(ctx *gnetConn, data []byte) ([]byte, error) {
 		GroupID:  groupID,
 		Skill:    skill,
 		IsAdmin:  isAdmin,
+		ClientIP: remoteIP,
 		Sessions: map[string]struct{}{},
 	}
 	s.hub.Register(client)

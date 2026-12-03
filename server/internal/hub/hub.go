@@ -34,6 +34,7 @@ type Client struct {
 	GroupID  string // CS group
 	Skill    string
 	IsAdmin  bool // account role admin — sees all groups
+	ClientIP string
 	Sessions map[string]struct{}
 }
 
@@ -43,10 +44,11 @@ type Hub struct {
 	byUser  map[string]string  // userID -> connID
 	byCS    map[string]string  // csID -> connID
 
-	Store store.Store
-	RAG   *rag.Engine
-	Bot   *agent.Bot
-	Bus   *redisx.Bus
+	Store    store.Store
+	RAG      *rag.Engine
+	Bot      *agent.Bot
+	Bus      *redisx.Bus
+	Settings *store.SettingsStore
 
 	// When true, agent replies are processed by remote workers via Redis.
 	RemoteAgent bool
@@ -345,6 +347,7 @@ func (h *Hub) handleJoin(c *Client, env protocol.Envelope) {
 				Stage:     protocol.StageAgent,
 				Skill:     "general",
 				GroupID:   "general",
+				ClientIP:  c.ClientIP,
 				CreatedAt: now,
 				UpdatedAt: now,
 				Tags:      []string{},
@@ -360,6 +363,12 @@ func (h *Hub) handleJoin(c *Client, env protocol.Envelope) {
 			}
 			if err := h.Store.AppendMessage(welcome); err != nil {
 				log.Printf("AppendMessage: %v", err)
+			}
+		} else if c.ClientIP != "" && sess.ClientIP == "" {
+			if updated, ok := h.Store.UpdateSession(sess.ID, func(s *store.Session) {
+				s.ClientIP = c.ClientIP
+			}); ok {
+				sess = updated
 			}
 		}
 		h.mu.Lock()
@@ -557,10 +566,16 @@ func (h *Hub) replyAsAgent(sess *store.Session, userText string) {
 // ApplyAgentReply persists and fans out an agent reply (local or from worker).
 func (h *Hub) ApplyAgentReply(sessionID, userID, userText string, reply agent.Reply) {
 	now := time.Now().UnixMilli()
+	content := reply.Content
+	if sess, ok := h.Store.GetSession(sessionID); ok {
+		if tip := h.leadPrompt(sess); tip != "" && !agent.IsExplicitEscalate(userText) {
+			content = content + "\n\n" + tip
+		}
+	}
 	msg := store.ChatMessage{
 		ID: uuid.NewString(), SessionID: sessionID,
 		From: "agent-bot", FromRole: protocol.RoleAgent, FromName: "智能助手",
-		Content: reply.Content, Ts: now, Source: reply.Source,
+		Content: content, Ts: now, Source: reply.Source,
 	}
 	if err := h.Store.AppendMessage(msg); err != nil {
 		log.Printf("AppendMessage: %v", err)
@@ -619,14 +634,12 @@ func (h *Hub) escalateSession(sessionID, skill, note string) {
 		s.Stage = protocol.StageQueued
 		if skill != "" {
 			s.Skill = skill
-			s.GroupID = store.NormalizeGroupID(skill)
-		}
-		if s.GroupID == "" {
-			s.GroupID = store.NormalizeGroupID(s.Skill)
 		}
 		if note != "" {
 			s.Summary = agent.Summarize([]string{note})
 		}
+		// Nearest-group cascade; only the current offered group is notified.
+		h.prepareGeoRoute(s)
 	})
 	if !ok {
 		return
@@ -641,7 +654,7 @@ func (h *Hub) escalateSession(sessionID, skill, note string) {
 	sys := store.ChatMessage{
 		ID: uuid.NewString(), SessionID: sessionID,
 		From: "system", FromRole: protocol.RoleSystem, FromName: "系统",
-		Content: "已进入人工队列，正在为您分配客服…",
+		Content: fmt.Sprintf("已进入人工队列，正在为您对接最近的客服组（%s）…", sess.GroupID),
 		Ts: time.Now().UnixMilli(), Source: "system",
 	}
 	if err := h.Store.AppendMessage(sys); err != nil {
@@ -650,16 +663,10 @@ func (h *Hub) escalateSession(sessionID, skill, note string) {
 	h.routeToUser(sess.UserID, protocol.Envelope{
 		ID: sys.ID, Type: protocol.TypeSystem, SessionID: sessionID,
 		FromRole: protocol.RoleSystem, Content: sys.Content, Ts: sys.Ts,
-		Meta: map[string]any{"stage": protocol.StageQueued, "queueLen": h.Store.QueueLen()},
+		Meta: map[string]any{"stage": protocol.StageQueued, "queueLen": h.Store.QueueLen(), "session": sess},
 	})
 
-	h.routeBroadcastCS(protocol.Envelope{
-		ID: uuid.NewString(), Type: protocol.TypeEscalate, SessionID: sessionID,
-		Content: "new_queue", Meta: map[string]any{"session": sess, "queue": h.queueSnapshot()},
-		Ts: time.Now().UnixMilli(),
-	})
-
-	// auto-assign if CS available
+	h.notifyGroupOffer(sess, "new_queue")
 	h.tryAutoAssign(sessionID)
 }
 

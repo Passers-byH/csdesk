@@ -76,21 +76,22 @@ func (s *PGStore) ListGroups() []CSGroup {
 	ctx, cancel := s.ctx()
 	defer cancel()
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, name, sort_order FROM cs_groups ORDER BY sort_order, id
+		SELECT id, name, sort_order, COALESCE(lat,0), COALESCE(lng,0)
+		FROM cs_groups ORDER BY sort_order, id
 	`)
 	if err != nil {
 		return []CSGroup{
-			{ID: "billing", Name: "账单组", SortOrder: 10},
-			{ID: "product", Name: "产品组", SortOrder: 20},
-			{ID: "technical", Name: "技术组", SortOrder: 30},
-			{ID: "general", Name: "综合组", SortOrder: 40},
+			{ID: "billing", Name: "账单组", SortOrder: 10, Lat: 39.9042, Lng: 116.4074},
+			{ID: "product", Name: "产品组", SortOrder: 20, Lat: 31.2304, Lng: 121.4737},
+			{ID: "technical", Name: "技术组", SortOrder: 30, Lat: 22.5431, Lng: 114.0579},
+			{ID: "general", Name: "综合组", SortOrder: 40, Lat: 23.1291, Lng: 113.2644},
 		}
 	}
 	defer rows.Close()
 	out := make([]CSGroup, 0)
 	for rows.Next() {
 		var g CSGroup
-		if err := rows.Scan(&g.ID, &g.Name, &g.SortOrder); err != nil {
+		if err := rows.Scan(&g.ID, &g.Name, &g.SortOrder, &g.Lat, &g.Lng); err != nil {
 			continue
 		}
 		out = append(out, g)
@@ -99,26 +100,56 @@ func (s *PGStore) ListGroups() []CSGroup {
 }
 
 func (s *PGStore) CreateGroup(id, name string) (*CSGroup, error) {
+	return s.CreateGroupGeo(id, name, 0, 0)
+}
+
+func (s *PGStore) CreateGroupGeo(id, name string, lat, lng float64) (*CSGroup, error) {
 	id = NormalizeGroupID(id)
 	name = strings.TrimSpace(name)
 	if name == "" {
 		name = id
 	}
-	if id == "" || id == "general" && name == "" {
+	if id == "" {
 		return nil, fmt.Errorf("分组 id 无效")
 	}
 	ctx, cancel := s.ctx()
 	defer cancel()
 	now := time.Now().UnixMilli()
 	_, err := s.pool.Exec(ctx, `
-		INSERT INTO cs_groups (id, name, sort_order, created_at)
-		VALUES ($1,$2,100,$3)
-		ON CONFLICT (id) DO UPDATE SET name=EXCLUDED.name
-	`, id, name, now)
+		INSERT INTO cs_groups (id, name, sort_order, created_at, lat, lng)
+		VALUES ($1,$2,100,$3,$4,$5)
+		ON CONFLICT (id) DO UPDATE SET name=EXCLUDED.name, lat=EXCLUDED.lat, lng=EXCLUDED.lng
+	`, id, name, now, lat, lng)
 	if err != nil {
 		return nil, err
 	}
-	return &CSGroup{ID: id, Name: name, SortOrder: 100}, nil
+	return &CSGroup{ID: id, Name: name, SortOrder: 100, Lat: lat, Lng: lng}, nil
+}
+
+func (s *PGStore) UpdateGroup(id string, name string, lat, lng float64) (*CSGroup, error) {
+	id = NormalizeGroupID(id)
+	name = strings.TrimSpace(name)
+	ctx, cancel := s.ctx()
+	defer cancel()
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE cs_groups SET
+			name = CASE WHEN $2 = '' THEN name ELSE $2 END,
+			lat = $3,
+			lng = $4
+		WHERE id = $1
+	`, id, name, lat, lng)
+	if err != nil {
+		return nil, err
+	}
+	if tag.RowsAffected() == 0 {
+		return nil, fmt.Errorf("分组不存在")
+	}
+	for _, g := range s.ListGroups() {
+		if g.ID == id {
+			return &g, nil
+		}
+	}
+	return &CSGroup{ID: id, Name: name, Lat: lat, Lng: lng}, nil
 }
 
 func (s *PGStore) SeedCS() error {
@@ -144,6 +175,9 @@ func (s *PGStore) UpsertSession(sess *Session) error {
 	if sess.Tags == nil {
 		sess.Tags = []string{}
 	}
+	if sess.RouteGroupIDs == nil {
+		sess.RouteGroupIDs = []string{}
+	}
 	if sess.Skill == "" {
 		sess.Skill = "general"
 	}
@@ -154,8 +188,15 @@ func (s *PGStore) UpsertSession(sess *Session) error {
 	_, err := s.pool.Exec(ctx, `
 		INSERT INTO sessions (
 			id, user_id, user_name, stage, skill, group_id, cs_id, cs_name, summary, tags,
-			created_at, updated_at, closed_at, message_count
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+			created_at, updated_at, closed_at, message_count,
+			lead_name, phone, address, client_ip, user_lat, user_lng,
+			route_group_ids, route_index, route_offered_at
+		) VALUES (
+			$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,
+			$11,$12,$13,$14,
+			$15,$16,$17,$18,$19,$20,
+			$21,$22,$23
+		)
 		ON CONFLICT (id) DO UPDATE SET
 			user_id=EXCLUDED.user_id,
 			user_name=EXCLUDED.user_name,
@@ -168,9 +209,20 @@ func (s *PGStore) UpsertSession(sess *Session) error {
 			tags=EXCLUDED.tags,
 			updated_at=EXCLUDED.updated_at,
 			closed_at=EXCLUDED.closed_at,
-			message_count=EXCLUDED.message_count
+			message_count=EXCLUDED.message_count,
+			lead_name=EXCLUDED.lead_name,
+			phone=EXCLUDED.phone,
+			address=EXCLUDED.address,
+			client_ip=EXCLUDED.client_ip,
+			user_lat=EXCLUDED.user_lat,
+			user_lng=EXCLUDED.user_lng,
+			route_group_ids=EXCLUDED.route_group_ids,
+			route_index=EXCLUDED.route_index,
+			route_offered_at=EXCLUDED.route_offered_at
 	`, sess.ID, sess.UserID, sess.UserName, sess.Stage, sess.Skill, sess.GroupID, sess.CSID, sess.CSName,
-		sess.Summary, sess.Tags, sess.CreatedAt, sess.UpdatedAt, sess.ClosedAt, sess.MessageCount)
+		sess.Summary, sess.Tags, sess.CreatedAt, sess.UpdatedAt, sess.ClosedAt, sess.MessageCount,
+		sess.LeadName, sess.Phone, sess.Address, sess.ClientIP, sess.UserLat, sess.UserLng,
+		sess.RouteGroupIDs, sess.RouteIndex, sess.RouteOfferedAt)
 	return err
 }
 
@@ -181,10 +233,13 @@ type sessionScanner interface {
 func scanSession(row sessionScanner) (*Session, error) {
 	var sess Session
 	var tags []string
+	var routeIDs []string
 	err := row.Scan(
 		&sess.ID, &sess.UserID, &sess.UserName, &sess.Stage, &sess.Skill, &sess.GroupID,
 		&sess.CSID, &sess.CSName, &sess.Summary, &tags,
 		&sess.CreatedAt, &sess.UpdatedAt, &sess.ClosedAt, &sess.MessageCount,
+		&sess.LeadName, &sess.Phone, &sess.Address, &sess.ClientIP, &sess.UserLat, &sess.UserLng,
+		&routeIDs, &sess.RouteIndex, &sess.RouteOfferedAt,
 	)
 	if err != nil {
 		return nil, err
@@ -192,7 +247,11 @@ func scanSession(row sessionScanner) (*Session, error) {
 	if tags == nil {
 		tags = []string{}
 	}
+	if routeIDs == nil {
+		routeIDs = []string{}
+	}
 	sess.Tags = tags
+	sess.RouteGroupIDs = routeIDs
 	sess.GroupID = NormalizeGroupID(sess.GroupID)
 	if sess.GroupID == "general" && sess.Skill != "" && sess.Skill != "general" {
 		sess.GroupID = NormalizeGroupID(sess.Skill)
@@ -202,7 +261,10 @@ func scanSession(row sessionScanner) (*Session, error) {
 
 const sessionSelectCols = `
 	id, user_id, user_name, stage, skill, COALESCE(group_id, skill, 'general'),
-	cs_id, cs_name, summary, tags, created_at, updated_at, closed_at, message_count`
+	cs_id, cs_name, summary, tags, created_at, updated_at, closed_at, message_count,
+	COALESCE(lead_name,''), COALESCE(phone,''), COALESCE(address,''), COALESCE(client_ip,''),
+	COALESCE(user_lat,0), COALESCE(user_lng,0),
+	COALESCE(route_group_ids, '{}'), COALESCE(route_index,0), COALESCE(route_offered_at,0)`
 
 func (s *PGStore) GetSession(id string) (*Session, bool) {
 	ctx, cancel := s.ctx()
@@ -516,6 +578,9 @@ func (s *PGStore) UpdateSession(id string, fn func(*Session)) (*Session, bool) {
 	if sess.Tags == nil {
 		sess.Tags = []string{}
 	}
+	if sess.RouteGroupIDs == nil {
+		sess.RouteGroupIDs = []string{}
+	}
 	if sess.Skill == "" {
 		sess.Skill = "general"
 	}
@@ -526,10 +591,14 @@ func (s *PGStore) UpdateSession(id string, fn func(*Session)) (*Session, bool) {
 	if _, err := tx.Exec(ctx, `
 		UPDATE sessions SET
 			user_id=$2, user_name=$3, stage=$4, skill=$5, group_id=$6, cs_id=$7, cs_name=$8,
-			summary=$9, tags=$10, updated_at=$11, closed_at=$12, message_count=$13
+			summary=$9, tags=$10, updated_at=$11, closed_at=$12, message_count=$13,
+			lead_name=$14, phone=$15, address=$16, client_ip=$17, user_lat=$18, user_lng=$19,
+			route_group_ids=$20, route_index=$21, route_offered_at=$22
 		WHERE id=$1
 	`, sess.ID, sess.UserID, sess.UserName, sess.Stage, sess.Skill, sess.GroupID, sess.CSID, sess.CSName,
-		sess.Summary, sess.Tags, sess.UpdatedAt, sess.ClosedAt, sess.MessageCount); err != nil {
+		sess.Summary, sess.Tags, sess.UpdatedAt, sess.ClosedAt, sess.MessageCount,
+		sess.LeadName, sess.Phone, sess.Address, sess.ClientIP, sess.UserLat, sess.UserLng,
+		sess.RouteGroupIDs, sess.RouteIndex, sess.RouteOfferedAt); err != nil {
 		return nil, false
 	}
 	if err := tx.Commit(ctx); err != nil {

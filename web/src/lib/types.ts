@@ -30,6 +30,15 @@ export interface Session {
   updatedAt: number
   closedAt?: number
   messageCount: number
+  leadName?: string
+  phone?: string
+  address?: string
+  clientIp?: string
+  userLat?: number
+  userLng?: number
+  routeGroupIds?: string[]
+  routeIndex?: number
+  routeOfferedAt?: number
 }
 
 export interface ChatMessage {
@@ -58,6 +67,8 @@ export interface CSGroup {
   id: string
   name: string
   sortOrder: number
+  lat?: number
+  lng?: number
 }
 
 export type KnowledgeVisibility = 'public' | 'private'

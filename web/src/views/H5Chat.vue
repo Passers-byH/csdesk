@@ -1,10 +1,17 @@
 <script setup lang="ts">
 import { computed, nextTick, onUnmounted, ref } from 'vue'
+import { api } from '../lib/api'
 import { config } from '../lib/config'
 import { ImSocket } from '../lib/ws'
 import type { ChatMessage, Envelope, Session } from '../lib/types'
 
 const userName = ref(localStorage.getItem('csdesk_user_name') || '')
+const leadName = ref(localStorage.getItem('csdesk_lead_name') || '')
+const phone = ref(localStorage.getItem('csdesk_phone') || '')
+const address = ref(localStorage.getItem('csdesk_address') || '')
+const userLat = ref(Number(localStorage.getItem('csdesk_user_lat') || 0))
+const userLng = ref(Number(localStorage.getItem('csdesk_user_lng') || 0))
+const geoHint = ref('')
 const started = ref(false)
 const draft = ref('')
 const session = ref<Session | null>(null)
@@ -14,6 +21,9 @@ const typing = ref(false)
 const suggestCS = ref(false)
 const listEl = ref<HTMLElement | null>(null)
 const connecting = ref(false)
+const leadSaving = ref(false)
+const leadNotice = ref('')
+const showLeadCard = ref(true)
 
 let sock: ImSocket | null = null
 let userId = localStorage.getItem('csdesk_user_id') || ''
@@ -23,14 +33,20 @@ const stageLabel = computed(() => {
     case 'agent':
       return '智能助手接待中'
     case 'queued':
-      return '排队等待人工'
+      return '就近客服排队中'
     case 'human':
-      return `客服 ${session.value.csName || ''} 接入中`
+      return `顾问 ${session.value.csName || ''} 接入中`
     case 'closed':
       return '会话已结束'
     default:
       return '准备接入'
   }
+})
+
+const leadComplete = computed(() => {
+  const s = session.value
+  if (s?.phone && s?.leadName && s?.address) return true
+  return Boolean(phone.value.trim() && (leadName.value.trim() || userName.value.trim()) && address.value.trim())
 })
 
 function scrollBottom() {
@@ -50,6 +66,11 @@ function onEnvelope(env: Envelope) {
   if (env.type === 'session' && env.meta) {
     session.value = env.meta.session as Session
     messages.value = (env.meta.messages as ChatMessage[]) || []
+    if (session.value.phone) phone.value = session.value.phone
+    if (session.value.leadName) leadName.value = session.value.leadName
+    if (session.value.address) address.value = session.value.address
+    showLeadCard.value = !leadComplete.value
+    void syncLead()
     scrollBottom()
     return
   }
@@ -77,9 +98,13 @@ function onEnvelope(env: Envelope) {
       if (session.value && env.meta?.skill) {
         session.value = { ...session.value, skill: String(env.meta.skill) }
       }
+      if (!leadComplete.value) showLeadCard.value = true
     }
     if (env.meta?.stage && session.value) {
       session.value = { ...session.value, stage: env.meta.stage as Session['stage'] }
+    }
+    if (env.meta?.session) {
+      session.value = env.meta.session as Session
     }
   }
   if (env.type === 'assign' && env.meta?.session) {
@@ -103,10 +128,62 @@ function sourceLabel(source?: string) {
   }
 }
 
+function requestGeo() {
+  geoHint.value = ''
+  if (!navigator.geolocation) {
+    geoHint.value = '当前浏览器不支持定位，请手动填写地址'
+    return
+  }
+  navigator.geolocation.getCurrentPosition(
+    (pos) => {
+      userLat.value = pos.coords.latitude
+      userLng.value = pos.coords.longitude
+      localStorage.setItem('csdesk_user_lat', String(userLat.value))
+      localStorage.setItem('csdesk_user_lng', String(userLng.value))
+      geoHint.value = `已获取定位 ${userLat.value.toFixed(4)}, ${userLng.value.toFixed(4)}`
+      void syncLead()
+    },
+    () => {
+      geoHint.value = '定位失败，可手动填写地址用于就近分配'
+    },
+    { enableHighAccuracy: true, timeout: 8000 },
+  )
+}
+
+async function syncLead() {
+  if (!session.value) return
+  const name = (leadName.value || userName.value).trim()
+  try {
+    leadSaving.value = true
+    const updated = await api.submitLead(session.value.id, {
+      leadName: name,
+      phone: phone.value.trim(),
+      address: address.value.trim(),
+      userLat: userLat.value || undefined,
+      userLng: userLng.value || undefined,
+      userId,
+    })
+    session.value = updated
+    localStorage.setItem('csdesk_lead_name', name)
+    localStorage.setItem('csdesk_phone', phone.value.trim())
+    localStorage.setItem('csdesk_address', address.value.trim())
+    leadNotice.value = leadComplete.value ? '留资已提交' : '已保存，请继续补全'
+    if (leadComplete.value) showLeadCard.value = false
+  } catch (e) {
+    leadNotice.value = e instanceof Error ? e.message : '留资提交失败'
+  } finally {
+    leadSaving.value = false
+  }
+}
+
 function startChat() {
-  const name = userName.value.trim() || '访客'
+  const name = (leadName.value || userName.value).trim() || '访客'
   userName.value = name
+  leadName.value = leadName.value.trim() || name
   localStorage.setItem('csdesk_user_name', name)
+  localStorage.setItem('csdesk_lead_name', leadName.value)
+  localStorage.setItem('csdesk_phone', phone.value.trim())
+  localStorage.setItem('csdesk_address', address.value.trim())
   if (!userId) {
     userId = crypto.randomUUID()
     localStorage.setItem('csdesk_user_id', userId)
@@ -123,6 +200,7 @@ function startChat() {
       clearInterval(timer)
       connecting.value = false
       sock?.send({ type: 'join' })
+      requestGeo()
     }
   }, 200)
 }
@@ -134,17 +212,25 @@ function send() {
   sock?.send({ type: 'chat', sessionId: session.value.id, content: text })
   draft.value = ''
   suggestCS.value = false
+  if (!leadComplete.value) showLeadCard.value = true
 }
 
 function escalate() {
   if (!session.value) return
-  sock?.send({
-    type: 'escalate',
-    sessionId: session.value.id,
-    content: '用户主动转人工',
-    meta: { skill: session.value.skill || 'general' },
+  if (!leadComplete.value) {
+    showLeadCard.value = true
+    leadNotice.value = '转人工前请先留下姓名、手机号与当前地址'
+    return
+  }
+  void syncLead().then(() => {
+    sock?.send({
+      type: 'escalate',
+      sessionId: session.value!.id,
+      content: '用户主动转人工',
+      meta: { skill: session.value!.skill || 'general' },
+    })
+    suggestCS.value = false
   })
-  suggestCS.value = false
 }
 
 function formatTime(ts: number) {
@@ -161,7 +247,7 @@ onUnmounted(() => sock?.close())
         <div class="mark" aria-hidden="true" />
         <div>
           <h1>澄听</h1>
-          <p>{{ started ? stageLabel : '在线客服 · 先问助手，再接人工' }}</p>
+          <p>{{ started ? stageLabel : '广告咨询 · 留资后就近分配顾问' }}</p>
         </div>
       </div>
       <span v-if="started" class="dot" :class="{ on: connected }" />
@@ -169,24 +255,34 @@ onUnmounted(() => sock?.close())
 
     <section v-if="!started" class="landing">
       <div class="hero-copy">
-        <p class="eyebrow">CSDesk H5 接入</p>
-        <h2>把问题说清楚，我们来接住。</h2>
+        <p class="eyebrow">广告留资接入</p>
+        <h2>告诉我们您在哪里，就近顾问来接。</h2>
         <p class="sub">
-          AI 大模型结合知识库先答常见问题；需要专人时再按账单 / 产品 / 技术分流到客服。
+          先由助手解答常见问题；转人工时按您的地理位置推送到最近客服组，超时自动级联下一近邻组。
         </p>
       </div>
       <form class="start-form" @submit.prevent="startChat">
         <label>
-          怎么称呼您
-          <input v-model="userName" class="field" maxlength="20" placeholder="例如：阿江" />
+          姓名
+          <input v-model="leadName" class="field" maxlength="40" placeholder="怎么称呼您" />
         </label>
+        <label>
+          手机号
+          <input v-model="phone" class="field" maxlength="20" placeholder="便于顾问回访" />
+        </label>
+        <label>
+          当前地址
+          <input v-model="address" class="field" maxlength="120" placeholder="城市 / 小区 / 门店附近" />
+        </label>
+        <button class="btn btn-ghost" type="button" @click="requestGeo">获取当前位置</button>
+        <p v-if="geoHint" class="geo-hint">{{ geoHint }}</p>
         <button class="btn btn-accent start-btn" type="submit">开始咨询</button>
       </form>
     </section>
 
     <template v-else>
       <div ref="listEl" class="msgs">
-        <div v-if="connecting" class="hint">正在连接 gnet 即时通道…</div>
+        <div v-if="connecting" class="hint">正在连接即时通道…</div>
         <article
           v-for="m in messages"
           :key="m.id"
@@ -201,9 +297,35 @@ onUnmounted(() => sock?.close())
           <p>{{ m.content }}</p>
         </article>
         <div v-if="typing" class="typing">
-          {{ session?.stage === 'agent' ? 'AI 正在思考…' : '客服正在输入…' }}
+          {{ session?.stage === 'agent' ? 'AI 正在思考…' : '顾问正在输入…' }}
         </div>
       </div>
+
+      <section v-if="showLeadCard" class="lead-card">
+        <header>
+          <strong>完善留资</strong>
+          <button class="btn btn-ghost" type="button" @click="showLeadCard = false">收起</button>
+        </header>
+        <label>
+          姓名
+          <input v-model="leadName" class="field" maxlength="40" />
+        </label>
+        <label>
+          手机号
+          <input v-model="phone" class="field" maxlength="20" />
+        </label>
+        <label>
+          当前地址
+          <input v-model="address" class="field" maxlength="120" />
+        </label>
+        <div class="lead-actions">
+          <button class="btn btn-ghost" type="button" @click="requestGeo">定位</button>
+          <button class="btn btn-primary" type="button" :disabled="leadSaving" @click="syncLead">
+            {{ leadSaving ? '提交中…' : '提交留资' }}
+          </button>
+        </div>
+        <p v-if="leadNotice || geoHint" class="geo-hint">{{ leadNotice || geoHint }}</p>
+      </section>
 
       <div v-if="suggestCS && session?.stage === 'agent'" class="suggest">
         <span>需要人工协助？</span>
@@ -218,6 +340,14 @@ onUnmounted(() => sock?.close())
           @click="escalate"
         >
           转人工
+        </button>
+        <button
+          v-if="!leadComplete"
+          class="btn btn-ghost"
+          type="button"
+          @click="showLeadCard = true"
+        >
+          留资
         </button>
         <input
           v-model="draft"
@@ -317,12 +447,11 @@ onUnmounted(() => sock?.close())
   font-family: var(--font-serif);
   font-size: clamp(1.8rem, 6vw, 2.3rem);
   line-height: 1.25;
-  color: var(--ink-deep);
-  max-width: 12em;
+  color: var(--ink);
 }
 
 .sub {
-  margin: 0.9rem 0 0;
+  margin: 0.75rem 0 0;
   color: var(--muted);
   line-height: 1.6;
 }
@@ -330,144 +459,126 @@ onUnmounted(() => sock?.close())
 .start-form {
   display: grid;
   gap: 0.75rem;
-  padding: 1rem;
-  border-radius: var(--radius);
-  background: rgba(255, 250, 243, 0.72);
-  border: 1px solid var(--line);
-  backdrop-filter: blur(8px);
 }
 
-.start-form label {
+.start-form label,
+.lead-card label {
   display: grid;
-  gap: 0.4rem;
+  gap: 0.35rem;
   font-size: 0.9rem;
-  color: var(--ink);
+  color: var(--muted);
 }
 
 .start-btn {
-  width: 100%;
-  padding: 0.9rem;
+  margin-top: 0.35rem;
+}
+
+.geo-hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.82rem;
 }
 
 .msgs {
   flex: 1;
   overflow: auto;
-  margin: 1rem 0;
-  padding: 0.25rem 0.15rem 1rem;
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
+  padding: 1rem 0;
 }
 
-.hint {
-  text-align: center;
+.hint,
+.typing {
   color: var(--muted);
   font-size: 0.85rem;
 }
 
 .bubble {
   max-width: 88%;
-  padding: 0.75rem 0.9rem;
+  padding: 0.7rem 0.85rem;
   border-radius: 16px;
-  background: var(--paper);
+  background: rgba(255, 250, 243, 0.92);
   border: 1px solid var(--line);
-  animation: rise-in 0.28s ease both;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-
-.bubble header {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 0.45rem 0.75rem;
-  margin-bottom: 0.35rem;
-  font-size: 0.75rem;
-  color: var(--muted);
-}
-
-.bubble header em {
-  font-style: normal;
-  padding: 0.05rem 0.4rem;
-  border-radius: 999px;
-  background: rgba(11, 61, 74, 0.1);
-  color: var(--ink-soft);
-}
-
-.bubble header span {
-  margin-left: auto;
-}
-
-.bubble p {
-  margin: 0;
-  line-height: 1.55;
 }
 
 .bubble.user {
   align-self: flex-end;
-  background: var(--ink);
-  color: var(--sand);
+  background: rgba(11, 61, 74, 0.92);
+  color: #f7f3ea;
   border-color: transparent;
 }
 
-.bubble.user header {
-  color: rgba(243, 237, 226, 0.72);
-}
-
-.bubble.agent {
-  align-self: flex-start;
-  background: linear-gradient(180deg, #fffaf3, #eef5f6);
-}
-
-.bubble.cs {
-  align-self: flex-start;
-  border-color: rgba(232, 146, 74, 0.35);
-}
-
+.bubble.cs,
+.bubble.agent,
 .bubble.system {
-  align-self: center;
-  max-width: 94%;
-  background: transparent;
-  border-style: dashed;
-  color: var(--muted);
-  font-size: 0.9rem;
+  align-self: flex-start;
 }
 
-.typing {
-  color: var(--muted);
-  font-size: 0.82rem;
-  padding-left: 0.35rem;
+.bubble header {
+  display: flex;
+  gap: 0.45rem;
+  align-items: baseline;
+  margin-bottom: 0.25rem;
+  font-size: 0.75rem;
+  opacity: 0.8;
+}
+
+.bubble p {
+  margin: 0;
+  white-space: pre-wrap;
+  line-height: 1.5;
+}
+
+.lead-card {
+  display: grid;
+  gap: 0.55rem;
+  padding: 0.85rem;
+  margin-bottom: 0.55rem;
+  border-radius: 16px;
+  background: rgba(232, 146, 74, 0.12);
+  border: 1px solid rgba(232, 146, 74, 0.28);
+}
+
+.lead-card header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.lead-actions {
+  display: flex;
+  gap: 0.45rem;
+  justify-content: flex-end;
 }
 
 .suggest {
   display: flex;
-  align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
-  padding: 0.7rem 0.85rem;
-  margin-bottom: 0.6rem;
+  align-items: center;
+  padding: 0.65rem 0.75rem;
+  margin-bottom: 0.55rem;
   border-radius: 14px;
-  background: rgba(232, 146, 74, 0.14);
-  animation: rise-in 0.3s ease both;
+  background: rgba(11, 61, 74, 0.08);
 }
 
 .composer {
   display: grid;
-  grid-template-columns: auto 1fr auto;
-  gap: 0.5rem;
+  grid-template-columns: auto auto 1fr auto;
+  gap: 0.45rem;
   align-items: center;
 }
 
 .handoff {
-  padding: 0.65rem 0.8rem;
   white-space: nowrap;
 }
 
 @media (max-width: 420px) {
   .composer {
-    grid-template-columns: 1fr auto;
+    grid-template-columns: 1fr 1fr;
   }
-  .handoff {
+  .composer .field {
     grid-column: 1 / -1;
   }
 }

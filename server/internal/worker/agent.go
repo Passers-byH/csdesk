@@ -106,6 +106,7 @@ func (w *AgentWorker) escalate(ctx context.Context, job *redisx.AgentJob, skill 
 		if job.Text != "" {
 			s.Summary = agent.Summarize([]string{job.Text})
 		}
+		store.ApplyGeoOffer(s, w.Store.ListGroups())
 	})
 	if !ok || sess.Stage != protocol.StageQueued {
 		return
@@ -114,7 +115,8 @@ func (w *AgentWorker) escalate(ctx context.Context, job *redisx.AgentJob, skill 
 	sys := store.ChatMessage{
 		ID: uuid.NewString(), SessionID: job.SessionID,
 		From: "system", FromRole: protocol.RoleSystem, FromName: "系统",
-		Content: "已进入人工排队，请稍候…", Ts: time.Now().UnixMilli(), Source: "system",
+		Content: "已进入人工排队，正在对接最近客服组「" + sess.GroupID + "」…",
+		Ts: time.Now().UnixMilli(), Source: "system",
 	}
 	_ = w.Store.AppendMessage(sys)
 	env := protocol.Envelope{
@@ -127,5 +129,11 @@ func (w *AgentWorker) escalate(ctx context.Context, job *redisx.AgentJob, skill 
 	_ = w.Bus.PublishOutbox(ctx, job.GatewayID, redisx.OutboxEvent{
 		Type: "deliver_user", UserID: job.UserID, Envelope: raw,
 	})
-	_ = w.Bus.BroadcastCS(ctx, env)
+	offer := protocol.Envelope{
+		ID: uuid.NewString(), Type: protocol.TypeEscalate, SessionID: job.SessionID,
+		Content: "new_queue",
+		Meta:    map[string]any{"session": sess, "groupId": sess.GroupID},
+		Ts:      time.Now().UnixMilli(),
+	}
+	_ = w.Bus.BroadcastCS(ctx, offer)
 }

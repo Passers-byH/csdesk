@@ -92,8 +92,31 @@ export const api = {
     }),
   cs: () => req<CSAgent[]>('/api/cs'),
   csGroups: () => req<CSGroup[]>('/api/cs/groups'),
-  createCSGroup: (payload: { id: string; name: string }) =>
+  createCSGroup: (payload: { id: string; name: string; lat?: number; lng?: number }) =>
     req<CSGroup>('/api/cs/groups', { method: 'POST', body: JSON.stringify(payload) }),
+  updateCSGroup: (id: string, payload: { name?: string; lat?: number; lng?: number }) =>
+    req<CSGroup>(`/api/cs/groups/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),
+  cascadeSettings: () => req<{ cascadeTimeoutSec: number }>('/api/settings/cascade'),
+  saveCascadeSettings: (cascadeTimeoutSec: number) =>
+    req<{ cascadeTimeoutSec: number }>('/api/settings/cascade', {
+      method: 'PUT',
+      body: JSON.stringify({ cascadeTimeoutSec }),
+    }),
+  submitLead: (
+    sessionId: string,
+    payload: {
+      leadName?: string
+      phone?: string
+      address?: string
+      userLat?: number
+      userLng?: number
+      userId?: string
+    },
+  ) =>
+    req<Session>(`/api/sessions/${sessionId}/lead`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   roles: () => req<AppRole[]>('/api/roles'),
   createRole: (payload: Partial<AppRole> & { code: string; name: string }) =>
     req<AppRole>('/api/roles', { method: 'POST', body: JSON.stringify(payload) }),

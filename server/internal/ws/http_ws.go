@@ -2,8 +2,10 @@ package ws
 
 import (
 	"log"
+	"net"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 
 	"github.com/csdesk/im-server/internal/hub"
@@ -11,6 +13,21 @@ import (
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 )
+
+func clientIP(r *http.Request) string {
+	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+		parts := strings.Split(xff, ",")
+		return strings.TrimSpace(parts[0])
+	}
+	if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
+		return xri
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
 
 var upgrader = websocket.Upgrader{
 	CheckOrigin: func(r *http.Request) bool { return true },
@@ -77,6 +94,7 @@ func HTTPHandler(h *hub.Hub) http.HandlerFunc {
 			GroupID:  groupID,
 			Skill:    skill,
 			IsAdmin:  isAdmin,
+			ClientIP: clientIP(r),
 			Sessions: map[string]struct{}{},
 		}
 		h.Register(client)

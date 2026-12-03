@@ -9,9 +9,11 @@ type User struct {
 }
 
 type CSGroup struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	SortOrder int    `json:"sortOrder"`
+	ID        string  `json:"id"`
+	Name      string  `json:"name"`
+	SortOrder int     `json:"sortOrder"`
+	Lat       float64 `json:"lat"`
+	Lng       float64 `json:"lng"`
 }
 
 type CSAgent struct {
@@ -27,20 +29,36 @@ type CSAgent struct {
 }
 
 type Session struct {
-	ID           string   `json:"id"`
-	UserID       string   `json:"userId"`
-	UserName     string   `json:"userName"`
-	Stage        string   `json:"stage"`
-	Skill        string   `json:"skill"`
-	GroupID      string   `json:"groupId"`
-	CSID         string   `json:"csId,omitempty"`
-	CSName       string   `json:"csName,omitempty"`
-	Summary      string   `json:"summary"`
-	Tags         []string `json:"tags"`
-	CreatedAt    int64    `json:"createdAt"`
-	UpdatedAt    int64    `json:"updatedAt"`
-	ClosedAt     int64    `json:"closedAt,omitempty"`
-	MessageCount int      `json:"messageCount"`
+	ID             string   `json:"id"`
+	UserID         string   `json:"userId"`
+	UserName       string   `json:"userName"`
+	Stage          string   `json:"stage"`
+	Skill          string   `json:"skill"`
+	GroupID        string   `json:"groupId"`
+	CSID           string   `json:"csId,omitempty"`
+	CSName         string   `json:"csName,omitempty"`
+	Summary        string   `json:"summary"`
+	Tags           []string `json:"tags"`
+	CreatedAt      int64    `json:"createdAt"`
+	UpdatedAt      int64    `json:"updatedAt"`
+	ClosedAt       int64    `json:"closedAt,omitempty"`
+	MessageCount   int      `json:"messageCount"`
+	LeadName       string   `json:"leadName,omitempty"`
+	Phone          string   `json:"phone,omitempty"`
+	Address        string   `json:"address,omitempty"`
+	ClientIP       string   `json:"clientIp,omitempty"`
+	UserLat        float64  `json:"userLat,omitempty"`
+	UserLng        float64  `json:"userLng,omitempty"`
+	RouteGroupIDs  []string `json:"routeGroupIds,omitempty"`
+	RouteIndex     int      `json:"routeIndex,omitempty"`
+	RouteOfferedAt int64    `json:"routeOfferedAt,omitempty"`
+}
+
+// LeadComplete reports whether phone + name + address were collected.
+func (s Session) LeadComplete() bool {
+	return strings.TrimSpace(s.Phone) != "" &&
+		strings.TrimSpace(s.LeadName) != "" &&
+		strings.TrimSpace(s.Address) != ""
 }
 
 type ChatMessage struct {
@@ -108,6 +126,7 @@ type Store interface {
 	ListCSByGroup(groupID string) []CSAgent
 	ListGroups() []CSGroup
 	CreateGroup(id, name string) (*CSGroup, error)
+	UpdateGroup(id string, name string, lat, lng float64) (*CSGroup, error)
 	PickCS(skill string) (*CSAgent, bool)
 	IncCSLoad(id string, delta int) error
 	UpdateSession(id string, fn func(*Session)) (*Session, bool)
