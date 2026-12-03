@@ -145,6 +145,7 @@ export const useDeskStore = defineStore('desk', {
       this.lastError = ''
       try {
         const sess = await api.assign(sessionId, id)
+        this.lastError = ''
         this.upsertSession(sess)
         this.sock?.send({ type: 'assign', sessionId, meta: { csId: id } })
         return sess
