@@ -1,20 +1,25 @@
 package agent
 
 import (
+	"context"
 	"fmt"
+	"log"
 	"strings"
+	"time"
 
+	"github.com/csdesk/im-server/internal/llm"
 	"github.com/csdesk/im-server/internal/rag"
 )
 
-// Bot is the pre-CS triage agent. It answers from RAG first, then offers human handoff.
+// Bot is the pre-CS triage agent. It answers from RAG (+ optional LLM), then offers human handoff.
 type Bot struct {
 	RAG *rag.Engine
+	LLM *llm.Client
 }
 
 type Reply struct {
 	Content    string
-	Source     string // rag | fallback
+	Source     string // rag | llm | fallback | system
 	Hits       []rag.Hit
 	Skill      string
 	SuggestCS  bool
@@ -40,6 +45,10 @@ func (b *Bot) Handle(userText string) Reply {
 
 	hits := b.RAG.Retrieve(text, 3)
 	skill := rag.InferSkill(text, hits)
+
+	if reply, ok := b.tryLLM(text, hits, skill); ok {
+		return reply
+	}
 
 	if len(hits) > 0 && hits[0].Score >= 1.2 {
 		top := hits[0]
@@ -84,6 +93,53 @@ func (b *Bot) Handle(userText string) Reply {
 		Skill:     skill,
 		SuggestCS: true,
 	}
+}
+
+func (b *Bot) tryLLM(userText string, hits []rag.Hit, skill string) (Reply, bool) {
+	if b.LLM == nil || !b.LLM.Ready() || len(hits) == 0 {
+		return Reply{}, false
+	}
+	// Require at least a weak retrieval hit before asking the model.
+	if hits[0].Score < 0.7 {
+		return Reply{}, false
+	}
+
+	var kb strings.Builder
+	for i, h := range hits {
+		if i >= 3 {
+			break
+		}
+		fmt.Fprintf(&kb, "【%d】标题：%s\n分类：%s\n内容：%s\n\n", i+1, h.Doc.Title, h.Doc.Category, h.Doc.Content)
+	}
+
+	st := b.LLM.Settings()
+	system := st.SystemPrompt
+	if strings.TrimSpace(system) == "" {
+		system = "你是澄听智能客服助手。请基于知识库片段回答，勿编造政策。资料不足时建议转人工。"
+	}
+	user := fmt.Sprintf("知识库片段：\n%s\n用户问题：%s\n\n请用简洁中文回答。若知识库不足以回答，明确说明并建议转人工。", kb.String(), userText)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+	defer cancel()
+	answer, err := b.LLM.Chat(ctx, system, user)
+	if err != nil {
+		log.Printf("llm chat: %v", err)
+		return Reply{}, false
+	}
+	if answer == "" {
+		return Reply{}, false
+	}
+	if !strings.Contains(answer, "转人工") {
+		answer += "\n\n如需人工协助，可回复「转人工」。"
+	}
+	return Reply{
+		Content:    answer,
+		Source:     "llm",
+		Hits:       hits,
+		Skill:      skill,
+		SuggestCS:  hits[0].Score < 2.0 || strings.Contains(answer, "转人工"),
+		Confidence: hits[0].Score,
+	}, true
 }
 
 func isEscalateIntent(s string) bool {

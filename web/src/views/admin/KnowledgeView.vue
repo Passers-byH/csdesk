@@ -95,7 +95,7 @@ onMounted(load)
     <header class="head">
       <div>
         <h2>RAG 知识库</h2>
-        <p>本地检索驱动智能助手；条目变更后即时生效。</p>
+        <p>关键词 + 向量混合检索；配置大模型密钥后可自动向量化并生成回答。</p>
       </div>
       <form class="search" @submit.prevent="search">
         <input v-model="q" class="field" placeholder="试检索：退款 / 发票 / 闪退" />

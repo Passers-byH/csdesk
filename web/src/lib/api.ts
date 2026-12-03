@@ -3,8 +3,11 @@ import type {
   AppUser,
   AuthResponse,
   CSAgent,
+  EmbedStatus,
   KnowledgeDoc,
+  LLMSettings,
   RagHit,
+  ReindexResult,
   Session,
   ChatMessage,
 } from './types'
@@ -88,4 +91,13 @@ export const api = {
     req<KnowledgeDoc>(`/api/kb/${id}`, { method: 'PUT', body: JSON.stringify(doc) }),
   kbDelete: (id: string) => req<{ ok: boolean }>(`/api/kb/${id}`, { method: 'DELETE' }),
   kbSearch: (q: string) => req<RagHit[]>(`/api/kb/search?q=${encodeURIComponent(q)}`),
+  kbEmbedStatus: () => req<EmbedStatus>('/api/kb/embed-status'),
+  kbReindex: () => req<ReindexResult>('/api/kb/reindex', { method: 'POST' }),
+  llmSettings: () => req<LLMSettings>('/api/llm/settings'),
+  saveLLMSettings: (payload: Partial<LLMSettings> & { apiKey?: string; clearApiKey?: boolean }) =>
+    req<LLMSettings>('/api/llm/settings', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  testLLM: () => req<{ ok: boolean; reply: string }>('/api/llm/test', { method: 'POST' }),
 }

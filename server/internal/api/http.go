@@ -10,16 +10,19 @@ import (
 	"time"
 
 	"github.com/csdesk/im-server/internal/hub"
+	"github.com/csdesk/im-server/internal/llm"
 	"github.com/csdesk/im-server/internal/rag"
 	"github.com/csdesk/im-server/internal/store"
 )
 
 type Server struct {
-	Hub    *hub.Hub
-	Store  store.Store
-	Users  *store.UserStore
-	RAG    *rag.Engine
-	WebDir string
+	Hub         *hub.Hub
+	Store       store.Store
+	Users       *store.UserStore
+	RAG         *rag.Engine
+	LLM         *llm.Client
+	LLMSettings *llm.SettingsStore
+	WebDir      string
 }
 
 func (s *Server) Handler() http.Handler {
@@ -37,6 +40,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/kb", s.handleKB)
 	mux.HandleFunc("/api/kb/", s.handleKBItem)
 	mux.HandleFunc("/api/kb/search", s.handleKBSearch)
+	mux.HandleFunc("/api/kb/embed-status", s.handleKBEmbedStatus)
+	mux.HandleFunc("/api/kb/reindex", s.handleKBReindex)
+	mux.HandleFunc("/api/llm/settings", s.handleLLMSettings)
+	mux.HandleFunc("/api/llm/test", s.handleLLMTest)
 	mux.HandleFunc("/api/stats", s.handleStats)
 
 	if s.WebDir != "" {
@@ -233,8 +240,15 @@ func (s *Server) handleKBItem(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 404, map[string]string{"error": "not found"})
 		return
 	}
-	if id == "search" {
+	switch id {
+	case "search":
 		s.handleKBSearch(w, r)
+		return
+	case "embed-status":
+		s.handleKBEmbedStatus(w, r)
+		return
+	case "reindex":
+		s.handleKBReindex(w, r)
 		return
 	}
 	switch r.Method {

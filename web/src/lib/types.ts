@@ -66,6 +66,36 @@ export interface RagHit {
   doc: KnowledgeDoc
   score: number
   snippet: string
+  source?: string
+}
+
+export interface LLMSettings {
+  id: string
+  provider: string
+  apiBase: string
+  apiKeyMasked: string
+  hasApiKey: boolean
+  chatModel: string
+  embedModel: string
+  embedDim: number
+  temperature: number
+  systemPrompt: string
+  enabled: boolean
+  updatedAt: number
+}
+
+export interface EmbedStatus {
+  total: number
+  embedded: number
+  pending: number
+  llmReady: boolean
+}
+
+export interface ReindexResult {
+  ok: number
+  failed: number
+  errors?: string[]
+  status: EmbedStatus
 }
 
 export interface AppUser {

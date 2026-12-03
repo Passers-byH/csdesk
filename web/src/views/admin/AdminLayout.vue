@@ -63,6 +63,14 @@ const nav = computed(() => {
       badge: null as number | null,
       roles: ['admin'],
     },
+    {
+      to: '/admin/settings',
+      name: 'settings',
+      label: '大模型',
+      desc: '密钥与向量',
+      badge: null as number | null,
+      roles: ['admin'],
+    },
   ]
   const role = auth.user?.role || ''
   return items.filter((item) => item.roles.includes(role))

@@ -46,6 +46,12 @@ const router = createRouter({
           component: () => import('../views/admin/UsersView.vue'),
           meta: { title: '用户管理', requiresAuth: true, roles: ['admin'] },
         },
+        {
+          path: 'settings',
+          name: 'settings',
+          component: () => import('../views/admin/SettingsView.vue'),
+          meta: { title: '大模型配置', requiresAuth: true, roles: ['admin'] },
+        },
       ],
     },
     {

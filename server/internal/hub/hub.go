@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/csdesk/im-server/internal/agent"
+	"github.com/csdesk/im-server/internal/llm"
 	"github.com/csdesk/im-server/internal/protocol"
 	"github.com/csdesk/im-server/internal/rag"
 	"github.com/csdesk/im-server/internal/store"
@@ -40,14 +41,14 @@ type Hub struct {
 	Bot   *agent.Bot
 }
 
-func New(st store.Store, engine *rag.Engine) *Hub {
+func New(st store.Store, engine *rag.Engine, llmClient *llm.Client) *Hub {
 	return &Hub{
 		clients: make(map[string]*Client),
 		byUser:  make(map[string]string),
 		byCS:    make(map[string]string),
 		Store:   st,
 		RAG:     engine,
-		Bot:     &agent.Bot{RAG: engine},
+		Bot:     &agent.Bot{RAG: engine, LLM: llmClient},
 	}
 }
 

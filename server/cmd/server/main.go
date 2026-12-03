@@ -10,6 +10,7 @@ import (
 	"github.com/csdesk/im-server/internal/api"
 	"github.com/csdesk/im-server/internal/db"
 	"github.com/csdesk/im-server/internal/hub"
+	"github.com/csdesk/im-server/internal/llm"
 	"github.com/csdesk/im-server/internal/rag"
 	"github.com/csdesk/im-server/internal/store"
 	"github.com/csdesk/im-server/internal/ws"
@@ -40,10 +41,21 @@ func main() {
 	if err := st.SeedCS(); err != nil {
 		log.Fatalf("seed cs agents: %v", err)
 	}
-	engine := rag.NewEngine(pool)
-	h := hub.New(st, engine)
 
-	apiSrv := &api.Server{Hub: h, Store: st, Users: users, RAG: engine, WebDir: *webDir}
+	llmSettings := llm.NewSettingsStore(pool)
+	llmClient := llm.NewClient(llmSettings)
+	engine := rag.NewEngine(pool, llmClient)
+	h := hub.New(st, engine, llmClient)
+
+	apiSrv := &api.Server{
+		Hub:         h,
+		Store:       st,
+		Users:       users,
+		RAG:         engine,
+		LLM:         llmClient,
+		LLMSettings: llmSettings,
+		WebDir:      *webDir,
+	}
 	go func() {
 		log.Printf("HTTP API listening on %s", *httpAddr)
 		if err := http.ListenAndServe(*httpAddr, apiSrv.Handler()); err != nil {

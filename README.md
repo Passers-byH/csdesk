@@ -7,9 +7,10 @@
 - **gnet WebSocket 网关**（`:3856`）：用户 / 坐席长连接与消息扇出
 - **智能助手分流**：接入后先 Agent 接待，支持「转人工」
 - **技能路由**：账单 / 产品 / 技术 / 综合坐席负载分配
-- **RAG 知识库**：本地关键词检索（可在后台增删改查，即时生效）
+- **RAG 知识库**：关键词 + **pgvector 向量**混合检索（可在后台增删改查）
+- **大模型接入**：OpenAI 兼容 Chat / Embeddings；管理员可在后台配置 API Base、密钥与模型
 - **账号体系**：后台登录（客服 / 管理员）、角色与用户管理；**H5 访客入口免登录**
-- **Vue 后台**：总览、接待台、知识库、用户管理
+- **Vue 后台**：总览、接待台、知识库、用户管理、大模型配置
 - **H5 入口**：输入昵称即可咨询，无需注册登录
 
 ### 默认后台账号（首次启动自动种子）
@@ -48,17 +49,21 @@
 | `sessions` / `messages` | 会话与聊天记录 |
 | `queue_items` | 人工排队 |
 | `cs_agents` | 坐席档案与在线负载 |
-| `knowledge_docs` | RAG 知识库条目 |
+| `knowledge_docs` | RAG 知识库条目（含 `embedding vector(1536)`） |
+| `llm_settings` | 大模型配置（API 密钥 AES 加密存储） |
 
 连接串通过环境变量或启动参数传入：
 
 ```bash
 export DATABASE_URL='postgres://csdesk:csdesk@127.0.0.1:5432/csdesk?sslmode=disable'
+# 可选：环境变量覆盖（后台未配置密钥时生效）
+# export LLM_API_KEY=sk-...
+# export LLM_API_BASE=https://api.openai.com/v1
 # 或
 go run ./cmd/server -db "$DATABASE_URL" ...
 ```
 
-服务启动时自动执行 `server/internal/db/migrations/*.sql`。
+服务启动时自动执行 `server/internal/db/migrations/*.sql`（需 Postgres 安装 **pgvector** 扩展）。
 
 ## 快速开始
 
@@ -102,10 +107,11 @@ npm run dev
 
 ## 体验路径
 
-1. 打开 H5，输入昵称开始咨询（例如问「怎么退款」「发票怎么开」）
-2. 助手从知识库作答；回复「转人工」进入队列
-3. 打开后台 `/admin`，选择对应技能坐席上线，在接待台接入并回复
-4. 在「知识库」新增条目后，再问相关问题即可命中
+1. 管理员登录后台 → **大模型**：填写 OpenAI 兼容 API Base / Key，启用并「测试连通」
+2. 在同一页执行 **全量重建向量**，或在知识库保存条目时自动写入 embedding
+3. 打开 H5，输入昵称咨询（例如「怎么退款」）；助手优先用向量检索 + 大模型作答，失败则回落关键词 RAG
+4. 回复「转人工」进入队列；坐席在接待台接入
+5. 在「知识库」新增条目后，再问相关问题即可命中
 
 ## 端口
 
