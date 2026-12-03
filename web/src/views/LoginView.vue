@@ -21,8 +21,12 @@ async function submit() {
       await router.replace(redirect)
       return
     }
-    if (user.role === 'admin' || user.role === 'cs') await router.replace('/admin/desk')
-    else await router.replace('/')
+    if (user.role === 'admin' || user.role === 'cs') {
+      await router.replace('/admin/desk')
+      return
+    }
+    error.value = '该账号无权进入后台，请使用客服或管理员账号'
+    auth.logout()
   } catch (e) {
     error.value = e instanceof Error ? e.message : '登录失败'
   } finally {
@@ -38,13 +42,13 @@ async function submit() {
         <div class="mark" />
         <div>
           <h1>澄听</h1>
-          <p>登录客服工作台或用户账号</p>
+          <p>客服 / 管理员登录工作台</p>
         </div>
       </div>
 
       <label>
         用户名
-        <input v-model="username" class="field" required autocomplete="username" placeholder="admin / demo / cs_billing" />
+        <input v-model="username" class="field" required autocomplete="username" placeholder="admin / cs_billing" />
       </label>
       <label>
         密码
@@ -53,16 +57,14 @@ async function submit() {
 
       <p v-if="error" class="error">{{ error }}</p>
       <button class="btn btn-accent" type="submit" :disabled="loading">
-        {{ loading ? '登录中…' : '登录' }}
+        {{ loading ? '登录中…' : '登录后台' }}
       </button>
 
       <p class="foot">
-        还没有账号？
-        <RouterLink to="/register">注册</RouterLink>
-        ·
-        <RouterLink to="/">回 H5</RouterLink>
+        H5 咨询入口无需登录，
+        <RouterLink to="/">直接开始咨询</RouterLink>
       </p>
-      <p class="hint">默认管理员 admin / Admin123 · 演示用户 demo / Demo123</p>
+      <p class="hint">默认管理员 admin / Admin123 · 客服 cs_billing / Agent123</p>
     </form>
   </div>
 </template>

@@ -17,12 +17,6 @@ const router = createRouter({
       meta: { title: '登录', guest: true },
     },
     {
-      path: '/register',
-      name: 'register',
-      component: () => import('../views/RegisterView.vue'),
-      meta: { title: '注册', guest: true },
-    },
-    {
       path: '/admin',
       component: () => import('../views/admin/AdminLayout.vue'),
       meta: { requiresAuth: true, roles: ['cs', 'admin'] },
@@ -75,11 +69,11 @@ router.beforeEach(async (to) => {
     return { name: 'login', query: { redirect: to.fullPath } }
   }
   if (requiresAuth && roles.length && auth.user && !roles.includes(auth.user.role)) {
-    return { name: 'h5' }
+    // H5 is guest-only; non-staff accounts cannot enter admin.
+    return { name: 'login', query: { redirect: to.fullPath } }
   }
-  if (to.meta.guest && auth.isLoggedIn) {
-    if (auth.isCS) return { name: 'desk' }
-    return { name: 'h5' }
+  if (to.meta.guest && auth.isLoggedIn && auth.isCS) {
+    return { name: 'desk' }
   }
   return true
 })
