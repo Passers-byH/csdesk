@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"context"
 	"encoding/json"
 	"log"
 	"sync"
@@ -10,6 +11,7 @@ import (
 	"github.com/csdesk/im-server/internal/llm"
 	"github.com/csdesk/im-server/internal/protocol"
 	"github.com/csdesk/im-server/internal/rag"
+	"github.com/csdesk/im-server/internal/redisx"
 	"github.com/csdesk/im-server/internal/store"
 	"github.com/google/uuid"
 )
@@ -39,17 +41,24 @@ type Hub struct {
 	Store store.Store
 	RAG   *rag.Engine
 	Bot   *agent.Bot
+	Bus   *redisx.Bus
+
+	// When true, agent replies are processed by remote workers via Redis.
+	RemoteAgent bool
 }
 
-func New(st store.Store, engine *rag.Engine, llmClient *llm.Client) *Hub {
-	return &Hub{
-		clients: make(map[string]*Client),
-		byUser:  make(map[string]string),
-		byCS:    make(map[string]string),
-		Store:   st,
-		RAG:     engine,
-		Bot:     &agent.Bot{RAG: engine, LLM: llmClient},
+func New(st store.Store, engine *rag.Engine, llmClient *llm.Client, bus *redisx.Bus) *Hub {
+	h := &Hub{
+		clients:     make(map[string]*Client),
+		byUser:      make(map[string]string),
+		byCS:        make(map[string]string),
+		Store:       st,
+		RAG:         engine,
+		Bot:         &agent.Bot{RAG: engine, LLM: llmClient},
+		Bus:         bus,
+		RemoteAgent: bus != nil,
 	}
+	return h
 }
 
 func (h *Hub) Register(c *Client) {
@@ -62,6 +71,16 @@ func (h *Hub) Register(c *Client) {
 	if c.Role == protocol.RoleCS {
 		h.byCS[c.CSID] = c.Conn.ID()
 		h.Store.SetCSOnline(c.CSID, true, c.Conn.ID())
+	}
+	if h.Bus != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if c.Role == protocol.RoleUser {
+			_ = h.Bus.SetUserRoute(ctx, c.UserID)
+		}
+		if c.Role == protocol.RoleCS {
+			_ = h.Bus.SetCSRoute(ctx, c.CSID)
+		}
 	}
 }
 
@@ -79,9 +98,54 @@ func (h *Hub) Unregister(connID string) {
 		}
 	}
 	h.mu.Unlock()
+	if ok && h.Bus != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if c.Role == protocol.RoleUser {
+			_ = h.Bus.DelUserRoute(ctx, c.UserID)
+		}
+		if c.Role == protocol.RoleCS {
+			_ = h.Bus.DelCSRoute(ctx, c.CSID)
+		}
+	}
 	if ok && c.Role == protocol.RoleCS {
 		h.broadcastCSPresence()
 	}
+}
+
+// StartOutboxConsumer delivers cross-gateway messages for this gateway instance.
+func (h *Hub) StartOutboxConsumer(ctx context.Context) {
+	if h.Bus == nil {
+		return
+	}
+	go func() {
+		_ = h.Bus.SubscribeOutbox(ctx, func(ev redisx.OutboxEvent) {
+			var env protocol.Envelope
+			if err := json.Unmarshal(ev.Envelope, &env); err != nil {
+				return
+			}
+			switch ev.Type {
+			case "deliver_user":
+				h.sendToUser(ev.UserID, env)
+			case "deliver_cs":
+				h.sendToCS(ev.CSID, env)
+			case "broadcast_cs":
+				h.broadcastToCS(env)
+			}
+		})
+	}()
+	go func() {
+		t := time.NewTicker(10 * time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				_ = h.Bus.Heartbeat(context.Background())
+			}
+		}
+	}()
 }
 
 func (h *Hub) sendToConn(connID string, env protocol.Envelope) {
@@ -296,10 +360,31 @@ func (h *Hub) replyAsAgent(sess *store.Session, userText string) {
 		Ts: time.Now().UnixMilli(),
 	})
 
-	reply := h.Bot.Handle(userText)
+	if h.RemoteAgent && h.Bus != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if err := h.Bus.EnqueueAgent(ctx, redisx.AgentJob{
+			GatewayID: h.Bus.GatewayID,
+			SessionID: sess.ID,
+			UserID:    sess.UserID,
+			UserName:  sess.UserName,
+			Text:      userText,
+		}); err != nil {
+			log.Printf("enqueue agent job: %v", err)
+			// fall through to local handling
+		} else {
+			return
+		}
+	}
+
+	h.ApplyAgentReply(sess.ID, sess.UserID, userText, h.Bot.Handle(userText))
+}
+
+// ApplyAgentReply persists and fans out an agent reply (local or from worker).
+func (h *Hub) ApplyAgentReply(sessionID, userID, userText string, reply agent.Reply) {
 	now := time.Now().UnixMilli()
 	msg := store.ChatMessage{
-		ID: uuid.NewString(), SessionID: sess.ID,
+		ID: uuid.NewString(), SessionID: sessionID,
 		From: "agent-bot", FromRole: protocol.RoleAgent, FromName: "智能助手",
 		Content: reply.Content, Ts: now, Source: reply.Source,
 	}
@@ -316,20 +401,20 @@ func (h *Hub) replyAsAgent(sess *store.Session, userText string) {
 		"llmReady":   h.Bot.LLMReady(),
 	}
 	env := protocol.Envelope{
-		ID: msg.ID, Type: protocol.TypeAgentReply, SessionID: sess.ID,
+		ID: msg.ID, Type: protocol.TypeAgentReply, SessionID: sessionID,
 		From: "agent-bot", FromRole: protocol.RoleAgent, FromName: "智能助手",
 		Content: msg.Content, Meta: meta, Ts: now,
 	}
-	h.sendToUser(sess.UserID, env)
+	h.sendToUser(userID, env)
 	h.broadcastToCS(protocol.Envelope{
-		ID: uuid.NewString(), Type: protocol.TypeAck, SessionID: sess.ID,
+		ID: uuid.NewString(), Type: protocol.TypeAck, SessionID: sessionID,
 		Content: "agent_reply", Meta: map[string]any{"message": msg, "source": reply.Source}, Ts: now,
 	})
 
 	if reply.SuggestCS && (reply.Source == "system" || agent.IsExplicitEscalate(userText)) {
-		h.escalateSession(sess.ID, reply.Skill, userText)
+		h.escalateSession(sessionID, reply.Skill, userText)
 	} else if reply.Skill != "" {
-		h.Store.UpdateSession(sess.ID, func(s *store.Session) {
+		h.Store.UpdateSession(sessionID, func(s *store.Session) {
 			s.Skill = reply.Skill
 		})
 	}

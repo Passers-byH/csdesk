@@ -5,22 +5,31 @@ import (
 	"flag"
 	"log"
 	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/csdesk/im-server/internal/api"
 	"github.com/csdesk/im-server/internal/db"
+	"github.com/csdesk/im-server/internal/embedclient"
 	"github.com/csdesk/im-server/internal/hub"
 	"github.com/csdesk/im-server/internal/llm"
 	"github.com/csdesk/im-server/internal/rag"
+	"github.com/csdesk/im-server/internal/redisx"
 	"github.com/csdesk/im-server/internal/store"
+	"github.com/csdesk/im-server/internal/worker"
 	"github.com/csdesk/im-server/internal/ws"
 )
 
+// server is a convenience process that runs gateway + embedded agent-worker
+// in one binary while still using Redis routing (multi-service compatible).
 func main() {
 	httpAddr := flag.String("http", ":3855", "HTTP API + static UI listen address")
 	wsAddr := flag.String("ws", "tcp://0.0.0.0:3856", "gnet WebSocket IM listen address")
 	webDir := flag.String("web", "", "directory of built web assets (optional)")
 	dbURL := flag.String("db", "", "PostgreSQL URL (default: env DATABASE_URL)")
+	withWorker := flag.Bool("worker", true, "also run embedded agent-worker")
 	flag.Parse()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -33,6 +42,16 @@ func main() {
 	defer pool.Close()
 	log.Printf("connected to PostgreSQL")
 
+	bus, err := redisx.Open()
+	if err != nil {
+		log.Fatalf("redis required for multi-service routing: %v", err)
+	}
+	defer bus.Close()
+	if err := bus.RegisterGateway(context.Background()); err != nil {
+		log.Fatalf("register gateway: %v", err)
+	}
+	log.Printf("redis routing ready gateway=%s", bus.GatewayID)
+
 	st := store.NewPGStore(pool)
 	users := store.NewUserStore(pool)
 	if err := store.SeedUsers(users, st); err != nil {
@@ -44,8 +63,22 @@ func main() {
 
 	llmSettings := llm.NewSettingsStore(pool)
 	llmClient := llm.NewClient(llmSettings)
-	engine := rag.NewEngine(pool, llmClient)
-	h := hub.New(st, engine, llmClient)
+	embed := embedclient.New()
+	engine := rag.NewEngine(pool, embed)
+	h := hub.New(st, engine, llmClient, bus)
+
+	runCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	h.StartOutboxConsumer(runCtx)
+
+	if *withWorker {
+		go (&worker.AgentWorker{
+			Store: st,
+			Bot:   h.Bot,
+			Bus:   bus,
+		}).Run(runCtx)
+		log.Printf("embedded agent-worker started")
+	}
 
 	apiSrv := &api.Server{
 		Hub:         h,
@@ -54,6 +87,7 @@ func main() {
 		RAG:         engine,
 		LLM:         llmClient,
 		LLMSettings: llmSettings,
+		Bus:         bus,
 		WebDir:      *webDir,
 	}
 	go func() {
@@ -61,6 +95,12 @@ func main() {
 		if err := http.ListenAndServe(*httpAddr, apiSrv.Handler()); err != nil {
 			log.Fatalf("http server: %v", err)
 		}
+	}()
+
+	go func() {
+		<-runCtx.Done()
+		log.Printf("shutting down")
+		os.Exit(0)
 	}()
 
 	gnetSrv := ws.NewGnetServer(*wsAddr, h)

@@ -12,6 +12,7 @@ import (
 	"github.com/csdesk/im-server/internal/hub"
 	"github.com/csdesk/im-server/internal/llm"
 	"github.com/csdesk/im-server/internal/rag"
+	"github.com/csdesk/im-server/internal/redisx"
 	"github.com/csdesk/im-server/internal/store"
 )
 
@@ -22,6 +23,7 @@ type Server struct {
 	RAG         *rag.Engine
 	LLM         *llm.Client
 	LLMSettings *llm.SettingsStore
+	Bus         *redisx.Bus
 	WebDir      string
 }
 
@@ -96,12 +98,18 @@ func readJSON(r *http.Request, v any) error {
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, map[string]any{
+	out := map[string]any{
 		"ok":      true,
-		"service": "csdesk-im",
+		"service": "csdesk-gateway",
 		"engine":  "gnet",
 		"time":    time.Now().UnixMilli(),
-	})
+		"mode":    "redis-routing",
+	}
+	if s.Bus != nil {
+		out["gatewayId"] = s.Bus.GatewayID
+		out["redis"] = true
+	}
+	writeJSON(w, 200, out)
 }
 
 func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {

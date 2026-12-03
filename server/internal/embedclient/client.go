@@ -1,0 +1,154 @@
+package embedclient
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/csdesk/im-server/internal/store"
+)
+
+type Client struct {
+	base string
+	http *http.Client
+}
+
+type Hit struct {
+	DocID    string   `json:"doc_id"`
+	Title    string   `json:"title"`
+	Category string   `json:"category"`
+	Content  string   `json:"content"`
+	Tags     []string `json:"tags"`
+	Score    float64  `json:"score"`
+}
+
+func New() *Client {
+	base := strings.TrimSpace(os.Getenv("EMBED_MIDDLEWARE_URL"))
+	if base == "" {
+		base = "http://127.0.0.1:3861"
+	}
+	return &Client{
+		base: strings.TrimRight(base, "/"),
+		http: &http.Client{Timeout: 45 * time.Second},
+	}
+}
+
+func (c *Client) Ready(ctx context.Context) bool {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/health", nil)
+	if err != nil {
+		return false
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	var body struct {
+		Ready bool `json:"ready"`
+		OK    bool `json:"ok"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&body)
+	return resp.StatusCode < 300 && body.OK && body.Ready
+}
+
+func (c *Client) Search(ctx context.Context, query string, topK int) ([]Hit, error) {
+	payload, _ := json.Marshal(map[string]any{"query": query, "top_k": topK})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/v1/search", bytes.NewReader(payload))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("embed search http %d: %s", resp.StatusCode, truncate(string(raw), 200))
+	}
+	var out struct {
+		Hits []Hit `json:"hits"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, err
+	}
+	return out.Hits, nil
+}
+
+func (c *Client) Index(ctx context.Context, doc store.KnowledgeDoc) error {
+	payload, _ := json.Marshal(map[string]any{
+		"doc_id":   doc.ID,
+		"title":    doc.Title,
+		"category": doc.Category,
+		"content":  doc.Content,
+		"tags":     doc.Tags,
+	})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/v1/index", bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode >= 300 {
+		return fmt.Errorf("embed index http %d: %s", resp.StatusCode, truncate(string(raw), 200))
+	}
+	return nil
+}
+
+func (c *Client) Delete(ctx context.Context, docID string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, c.base+"/v1/index/"+docID, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		raw, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("embed delete http %d: %s", resp.StatusCode, truncate(string(raw), 200))
+	}
+	return nil
+}
+
+func (c *Client) Reindex(ctx context.Context) (map[string]any, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/v1/reindex", bytes.NewReader([]byte("{}")))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("embed reindex http %d: %s", resp.StatusCode, truncate(string(raw), 200))
+	}
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n] + "…"
+}

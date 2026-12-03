@@ -9,19 +9,20 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/csdesk/im-server/internal/llm"
+	"github.com/csdesk/im-server/internal/embedclient"
 	"github.com/csdesk/im-server/internal/store"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // Engine stores knowledge docs in PostgreSQL and keeps an in-memory
-// snapshot for low-latency keyword retrieval. Vector search hits Postgres.
+// snapshot for low-latency keyword retrieval. Vector search goes through
+// the embed-middleware (pgvector).
 type Engine struct {
 	mu     sync.RWMutex
 	docs   map[string]*store.KnowledgeDoc
 	pool   *pgxpool.Pool
-	client *llm.Client
+	embed  *embedclient.Client
 }
 
 type Hit struct {
@@ -38,11 +39,14 @@ type EmbedStatus struct {
 	LLMReady  bool `json:"llmReady"`
 }
 
-func NewEngine(pool *pgxpool.Pool, client *llm.Client) *Engine {
+func NewEngine(pool *pgxpool.Pool, embed *embedclient.Client) *Engine {
+	if embed == nil {
+		embed = embedclient.New()
+	}
 	e := &Engine{
-		docs:   make(map[string]*store.KnowledgeDoc),
-		pool:   pool,
-		client: client,
+		docs:  make(map[string]*store.KnowledgeDoc),
+		pool:  pool,
+		embed: embed,
 	}
 	if err := e.reload(); err != nil {
 		log.Printf("rag reload: %v", err)
@@ -55,8 +59,8 @@ func NewEngine(pool *pgxpool.Pool, client *llm.Client) *Engine {
 	return e
 }
 
-func (e *Engine) SetClient(c *llm.Client) {
-	e.client = c
+func (e *Engine) SetEmbed(c *embedclient.Client) {
+	e.embed = c
 }
 
 func (e *Engine) ctx() (context.Context, context.CancelFunc) {
@@ -207,9 +211,11 @@ func (e *Engine) Upsert(doc store.KnowledgeDoc) store.KnowledgeDoc {
 	e.docs[doc.ID] = &cp
 	e.mu.Unlock()
 
-	if e.client != nil && e.client.EmbedReady() {
-		if err := e.embedDoc(doc); err != nil {
-			log.Printf("rag embed %s: %v", doc.ID, err)
+	if e.embed != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		defer cancel()
+		if err := e.embed.Index(ctx, doc); err != nil {
+			log.Printf("rag embed middleware index %s: %v", doc.ID, err)
 		}
 	}
 	return doc
@@ -225,37 +231,12 @@ func (e *Engine) Delete(id string) bool {
 	e.mu.Lock()
 	delete(e.docs, id)
 	e.mu.Unlock()
+	if e.embed != nil {
+		dctx, dcancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer dcancel()
+		_ = e.embed.Delete(dctx, id)
+	}
 	return true
-}
-
-func (e *Engine) embedText(doc store.KnowledgeDoc) string {
-	parts := []string{doc.Title, doc.Content}
-	if len(doc.Tags) > 0 {
-		parts = append(parts, strings.Join(doc.Tags, " "))
-	}
-	return strings.Join(parts, "\n")
-}
-
-func (e *Engine) embedDoc(doc store.KnowledgeDoc) error {
-	if e.client == nil || !e.client.EmbedReady() {
-		return nil
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	vec, err := e.client.Embed(ctx, e.embedText(doc))
-	if err != nil {
-		return err
-	}
-	model := e.client.Settings().EmbedModel
-	now := time.Now().UnixMilli()
-	writeCtx, writeCancel := e.ctx()
-	defer writeCancel()
-	_, err = e.pool.Exec(writeCtx, `
-		UPDATE knowledge_docs
-		SET embedding=$2::vector, embedding_model=$3, embedded_at=$4
-		WHERE id=$1
-	`, doc.ID, llm.FormatVector(vec), model, now)
-	return err
 }
 
 func (e *Engine) EmbedStatus() EmbedStatus {
@@ -263,41 +244,58 @@ func (e *Engine) EmbedStatus() EmbedStatus {
 	defer cancel()
 	var total, embedded int
 	_ = e.pool.QueryRow(ctx, `
-		SELECT COUNT(*), COUNT(*) FILTER (WHERE embedding IS NOT NULL)
-		FROM knowledge_docs
+		SELECT
+			(SELECT COUNT(*) FROM knowledge_docs),
+			(SELECT COUNT(*) FROM kb_vectors WHERE embedding IS NOT NULL)
 	`).Scan(&total, &embedded)
+	ready := false
+	if e.embed != nil {
+		rctx, rcancel := context.WithTimeout(context.Background(), 2*time.Second)
+		ready = e.embed.Ready(rctx)
+		rcancel()
+	}
 	return EmbedStatus{
 		Total:    total,
 		Embedded: embedded,
 		Pending:  total - embedded,
-		LLMReady: e.client != nil && e.client.EmbedReady(),
+		LLMReady: ready,
 	}
 }
 
 type ReindexResult struct {
-	OK      int      `json:"ok"`
-	Failed  int      `json:"failed"`
-	Errors  []string `json:"errors,omitempty"`
-	Status  EmbedStatus `json:"status"`
+	OK     int         `json:"ok"`
+	Failed int         `json:"failed"`
+	Errors []string    `json:"errors,omitempty"`
+	Status EmbedStatus `json:"status"`
 }
 
 func (e *Engine) ReindexAll() ReindexResult {
 	res := ReindexResult{Errors: []string{}}
-	if e.client == nil || !e.client.EmbedReady() {
-		res.Errors = append(res.Errors, "向量接口未就绪：请使用通义千问 Embedding，或为 DeepSeek 配置千问向量 API")
+	if e.embed == nil {
+		res.Errors = append(res.Errors, "embed middleware 未配置")
 		res.Status = e.EmbedStatus()
 		return res
 	}
-	docs := e.List()
-	for _, d := range docs {
-		if err := e.embedDoc(d); err != nil {
-			res.Failed++
-			if len(res.Errors) < 8 {
-				res.Errors = append(res.Errors, d.Title+": "+err.Error())
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	out, err := e.embed.Reindex(ctx)
+	if err != nil {
+		res.Errors = append(res.Errors, err.Error())
+		res.Status = e.EmbedStatus()
+		return res
+	}
+	if v, ok := out["ok"].(float64); ok {
+		res.OK = int(v)
+	}
+	if v, ok := out["failed"].(float64); ok {
+		res.Failed = int(v)
+	}
+	if arr, ok := out["errors"].([]any); ok {
+		for _, item := range arr {
+			if s, ok := item.(string); ok {
+				res.Errors = append(res.Errors, s)
 			}
-			continue
 		}
-		res.OK++
 	}
 	res.Status = e.EmbedStatus()
 	return res
@@ -341,47 +339,28 @@ func (e *Engine) retrieveKeyword(query string, topK int) []Hit {
 }
 
 func (e *Engine) retrieveVector(query string, topK int) []Hit {
-	if e.client == nil || !e.client.EmbedReady() {
+	if e.embed == nil {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	emb, err := e.client.Embed(ctx, query)
+	raw, err := e.embed.Search(ctx, query, topK)
 	if err != nil {
-		log.Printf("rag query embed: %v", err)
+		log.Printf("rag middleware search: %v", err)
 		return nil
 	}
-	qCtx, qCancel := e.ctx()
-	defer qCancel()
-	rows, err := e.pool.Query(qCtx, `
-		SELECT id, title, category, content, tags, updated_at, enabled,
-		       1 - (embedding <=> $1::vector) AS score
-		FROM knowledge_docs
-		WHERE enabled = TRUE AND embedding IS NOT NULL
-		ORDER BY embedding <=> $1::vector
-		LIMIT $2
-	`, llm.FormatVector(emb), topK)
-	if err != nil {
-		log.Printf("rag vector search: %v", err)
-		return nil
-	}
-	defer rows.Close()
-	hits := make([]Hit, 0)
-	for rows.Next() {
-		var d store.KnowledgeDoc
-		var tags []string
-		var score float64
-		if err := rows.Scan(&d.ID, &d.Title, &d.Category, &d.Content, &tags, &d.UpdatedAt, &d.Enabled, &score); err != nil {
-			continue
-		}
-		if tags == nil {
-			tags = []string{}
-		}
-		d.Tags = tags
-		// Cosine similarity ~0.2+ often useful; scale to keyword-ish range.
-		scaled := score * 4.0
+	hits := make([]Hit, 0, len(raw))
+	for _, h := range raw {
+		scaled := h.Score * 4.0
 		if scaled < 0.6 {
 			continue
+		}
+		d := store.KnowledgeDoc{
+			ID: h.DocID, Title: h.Title, Category: h.Category,
+			Content: h.Content, Tags: h.Tags, Enabled: true,
+		}
+		if d.Tags == nil {
+			d.Tags = []string{}
 		}
 		hits = append(hits, Hit{
 			Doc:     d,

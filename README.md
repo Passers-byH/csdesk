@@ -4,14 +4,14 @@
 
 ## 能力
 
-- **gnet WebSocket 网关**（`:3856`）：用户 / 坐席长连接与消息扇出
-- **智能助手分流**：接入后先 Agent 接待，支持「转人工」
-- **技能路由**：账单 / 产品 / 技术 / 综合坐席负载分配
-- **RAG 知识库**：关键词 + **pgvector 向量**混合检索（可在后台增删改查）
-- **大模型接入**：通义千问 Qwen / DeepSeek（OpenAI 兼容协议）；管理员可在后台一键切换并配置密钥
-- **账号体系**：后台登录（客服 / 管理员）、角色与用户管理；**H5 访客入口免登录**
+- **Redis 多服务路由**：Gateway / Agent-Worker / Embed-Middleware 通过 Redis 队列与 outbox 解耦
+- **gnet WebSocket 网关**（`:3856`）：用户 / 坐席长连接；连接路由登记在 Redis
+- **智能助手 Worker**：客户提问入 `csdesk:agent:jobs`，由独立 worker 调用 RAG + 大模型
+- **Embedding 中间件**（`:3861`）：第三方向量计算服务，结果写入 **pgvector**（`kb_vectors`）
+- **RAG 知识库**：关键词 + pgvector 混合检索
+- **大模型接入**：通义千问 Qwen / DeepSeek；后台可配置密钥
+- **账号体系**：后台登录；**H5 访客入口免登录**
 - **Vue 后台**：总览、接待台、知识库、用户管理、大模型配置
-- **H5 入口**：输入昵称即可咨询，无需注册登录
 
 ### 默认后台账号（首次启动自动种子）
 
@@ -27,47 +27,51 @@
 
 ```
 浏览器 H5 / Vue 后台
-        │  WebSocket JSON
+        │  WS / HTTP
         ▼
-  gnet IM 网关 :3856  ──► Hub（会话 / 队列 / 扇出）
-        │                      │
-        │                      ├─ Agent + RAG
-        │                      └─ 坐席分配
-        ▼
-  HTTP API :3855  （REST + 静态前端）
-        │
-        ▼
-  PostgreSQL（会话 / 消息 / 队列 / 坐席 / 知识库）
+  Gateway :3855/:3856  ──► Redis（连接路由 / agent 队列 / outbox）
+        │                         │
+        │                         ├─► Agent-Worker（RAG + LLM）
+        │                         └─► Embed-Middleware :3861
+        ▼                                   │
+  PostgreSQL ◄──────── pgvector kb_vectors ◄┘
 ```
 
-## 数据持久化（PostgreSQL）
+一键拉起（Redis + Embed + Worker + Gateway）：
 
-所有业务数据写入 Postgres：
+```bash
+make stack
+# 或
+./scripts/run-stack.sh
+```
 
-| 表 | 内容 |
+## 数据持久化（PostgreSQL + Redis）
+
+| 组件 | 内容 |
 |------|------|
 | `sessions` / `messages` | 会话与聊天记录 |
 | `queue_items` | 人工排队 |
 | `cs_agents` | 坐席档案与在线负载 |
-| `knowledge_docs` | RAG 知识库条目（含 `embedding vector(1536)`） |
-| `llm_settings` | 大模型配置（API 密钥 AES 加密存储） |
+| `knowledge_docs` | 知识库原文 |
+| `kb_vectors` | **pgvector** 向量检索库（由 embed-middleware 维护） |
+| `llm_settings` | 大模型配置（密钥加密） |
+| Redis | 多网关路由、`csdesk:agent:jobs`、`embed:jobs`、outbox pub/sub |
 
 连接串通过环境变量或启动参数传入：
 
 ```bash
 export DATABASE_URL='postgres://csdesk:csdesk@127.0.0.1:5432/csdesk?sslmode=disable'
-# 可选：环境变量覆盖（后台未配置密钥时生效）
+export REDIS_URL=redis://127.0.0.1:6379/0
+export EMBED_MIDDLEWARE_URL=http://127.0.0.1:3861
+# Embed 中间件上游（默认千问）
+# export EMBED_UPSTREAM_KEY=sk-...
+# export EMBED_UPSTREAM_BASE=https://dashscope.aliyuncs.com/compatible-mode/v1
+# 对话模型（后台也可配）
 # export LLM_PROVIDER=qwen   # 或 deepseek
-# export LLM_API_KEY=sk-...  # 千问 DashScope / DeepSeek
-# export LLM_API_BASE=https://dashscope.aliyuncs.com/compatible-mode/v1
-# DeepSeek 对话 + 千问向量时还可设：
-# export LLM_EMBED_API_BASE=https://dashscope.aliyuncs.com/compatible-mode/v1
-# export LLM_EMBED_API_KEY=sk-...
-# 或
-go run ./cmd/server -db "$DATABASE_URL" ...
+# export LLM_API_KEY=sk-...
 ```
 
-服务启动时自动执行 `server/internal/db/migrations/*.sql`（需 Postgres 安装 **pgvector** 扩展）。
+服务启动时自动执行 `server/internal/db/migrations/*.sql`（需 Postgres **pgvector** + Redis）。
 
 | 厂商 | 对话 | 向量 |
 |------|------|------|
@@ -126,8 +130,10 @@ npm run dev
 
 | 服务 | 地址 |
 |------|------|
-| HTTP API + 静态页 | `:3855` |
-| gnet WebSocket | `:3856` |
+| Gateway HTTP + 静态页 | `:3855` |
+| Gateway gnet WebSocket | `:3856` |
+| Embed Middleware | `:3861` |
+| Redis | `:6379` |
 | Vite 开发服 | `:3857` |
 
 可用环境变量覆盖前端连接：
@@ -138,11 +144,16 @@ npm run dev
 ## 目录
 
 ```
-server/                         Go + gnet IM 与 REST
-server/internal/db/migrations/  Postgres schema
+server/cmd/gateway/             IM + HTTP 网关（Redis 路由）
+server/cmd/agent-worker/        智能助手消费者
+server/cmd/server/              便捷一体进程（内嵌 worker，仍走 Redis）
+services/embed-middleware/      第三方 Embedding 中间件（FastAPI + pgvector）
+scripts/run-stack.sh            一键启动多服务
 web/                            Vue3 H5 + 管理后台
 ```
 
-## 缓存说明
+## 多服务说明
 
-当前未引入 Redis：检索用进程内知识库快照，连接态在 Hub 内存中；持久真相在 Postgres。需要水平扩展时，可把在线坐席 / 排队热数据再拆到 Redis。
+- Gateway 将客户提问推入 Redis 列表 `csdesk:agent:jobs`，本机连接路由写入 `csdesk:route:user:*`
+- Agent-Worker 弹出任务，调用 Embed Middleware `/v1/search` + 大模型，再经 `csdesk:outbox:{gatewayId}` 回推
+- Embed Middleware 负责向量计算与 `kb_vectors` 读写；也可消费 `embed:jobs`
