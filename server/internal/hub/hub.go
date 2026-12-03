@@ -1,0 +1,522 @@
+package hub
+
+import (
+	"encoding/json"
+	"log"
+	"sync"
+	"time"
+
+	"github.com/csdesk/im-server/internal/agent"
+	"github.com/csdesk/im-server/internal/protocol"
+	"github.com/csdesk/im-server/internal/rag"
+	"github.com/csdesk/im-server/internal/store"
+	"github.com/google/uuid"
+)
+
+// Conn is a transport-agnostic connection (gnet WS or HTTP WS).
+type Conn interface {
+	ID() string
+	Send([]byte) error
+	Close() error
+}
+
+type Client struct {
+	Conn     Conn
+	UserID   string
+	UserName string
+	Role     string // user | cs
+	CSID     string // when role=cs
+	Sessions map[string]struct{}
+}
+
+type Hub struct {
+	mu      sync.RWMutex
+	clients map[string]*Client // connID -> client
+	byUser  map[string]string  // userID -> connID
+	byCS    map[string]string  // csID -> connID
+
+	Store *store.MemoryStore
+	RAG   *rag.Engine
+	Bot   *agent.Bot
+}
+
+func New(st *store.MemoryStore, engine *rag.Engine) *Hub {
+	return &Hub{
+		clients: make(map[string]*Client),
+		byUser:  make(map[string]string),
+		byCS:    make(map[string]string),
+		Store:   st,
+		RAG:     engine,
+		Bot:     &agent.Bot{RAG: engine},
+	}
+}
+
+func (h *Hub) Register(c *Client) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.clients[c.Conn.ID()] = c
+	if c.Role == protocol.RoleUser {
+		h.byUser[c.UserID] = c.Conn.ID()
+	}
+	if c.Role == protocol.RoleCS {
+		h.byCS[c.CSID] = c.Conn.ID()
+		h.Store.SetCSOnline(c.CSID, true, c.Conn.ID())
+	}
+}
+
+func (h *Hub) Unregister(connID string) {
+	h.mu.Lock()
+	c, ok := h.clients[connID]
+	if ok {
+		delete(h.clients, connID)
+		if c.Role == protocol.RoleUser && h.byUser[c.UserID] == connID {
+			delete(h.byUser, c.UserID)
+		}
+		if c.Role == protocol.RoleCS && h.byCS[c.CSID] == connID {
+			delete(h.byCS, c.CSID)
+			h.Store.SetCSOnline(c.CSID, false, "")
+		}
+	}
+	h.mu.Unlock()
+	if ok && c.Role == protocol.RoleCS {
+		h.broadcastCSPresence()
+	}
+}
+
+func (h *Hub) sendToConn(connID string, env protocol.Envelope) {
+	h.mu.RLock()
+	c, ok := h.clients[connID]
+	h.mu.RUnlock()
+	if !ok {
+		return
+	}
+	if env.ID == "" {
+		env.ID = uuid.NewString()
+	}
+	if env.Ts == 0 {
+		env.Ts = time.Now().UnixMilli()
+	}
+	b, err := json.Marshal(env)
+	if err != nil {
+		return
+	}
+	if err := c.Conn.Send(b); err != nil {
+		log.Printf("send error to %s: %v", connID, err)
+	}
+}
+
+func (h *Hub) sendToUser(userID string, env protocol.Envelope) {
+	h.mu.RLock()
+	connID, ok := h.byUser[userID]
+	h.mu.RUnlock()
+	if ok {
+		h.sendToConn(connID, env)
+	}
+}
+
+func (h *Hub) sendToCS(csID string, env protocol.Envelope) {
+	h.mu.RLock()
+	connID, ok := h.byCS[csID]
+	h.mu.RUnlock()
+	if ok {
+		h.sendToConn(connID, env)
+	}
+}
+
+func (h *Hub) broadcastToCS(env protocol.Envelope) {
+	h.mu.RLock()
+	ids := make([]string, 0, len(h.byCS))
+	for _, connID := range h.byCS {
+		ids = append(ids, connID)
+	}
+	h.mu.RUnlock()
+	for _, id := range ids {
+		h.sendToConn(id, env)
+	}
+}
+
+func (h *Hub) HandleMessage(connID string, raw []byte) {
+	var env protocol.Envelope
+	if err := json.Unmarshal(raw, &env); err != nil {
+		h.sendToConn(connID, protocol.New(protocol.TypeError, "invalid json"))
+		return
+	}
+	h.mu.RLock()
+	client, ok := h.clients[connID]
+	h.mu.RUnlock()
+	if !ok {
+		return
+	}
+
+	switch env.Type {
+	case protocol.TypeJoin:
+		h.handleJoin(client, env)
+	case protocol.TypeChat:
+		h.handleChat(client, env)
+	case protocol.TypeEscalate:
+		h.handleEscalate(client, env)
+	case protocol.TypeAssign:
+		h.handleAssign(client, env)
+	case protocol.TypeTyping:
+		h.handleTyping(client, env)
+	default:
+		h.sendToConn(connID, protocol.New(protocol.TypeError, "unknown type: "+env.Type))
+	}
+}
+
+func (h *Hub) handleJoin(c *Client, env protocol.Envelope) {
+	if c.Role == protocol.RoleUser {
+		sessID := env.SessionID
+		var sess *store.Session
+		if sessID != "" {
+			if existing, ok := h.Store.GetSession(sessID); ok {
+				sess = existing
+			}
+		}
+		if sess == nil {
+			now := time.Now().UnixMilli()
+			sess = &store.Session{
+				ID:        uuid.NewString(),
+				UserID:    c.UserID,
+				UserName:  c.UserName,
+				Stage:     protocol.StageAgent,
+				Skill:     "general",
+				CreatedAt: now,
+				UpdatedAt: now,
+				Tags:      []string{},
+			}
+			h.Store.UpsertSession(sess)
+			welcome := store.ChatMessage{
+				ID: uuid.NewString(), SessionID: sess.ID,
+				From: "agent-bot", FromRole: protocol.RoleAgent, FromName: "智能助手",
+				Content: "您好，我是智能客服助手。可先描述您的问题，我会查阅知识库作答；需要人工时回复「转人工」即可。",
+				Ts: now, Source: "system",
+			}
+			h.Store.AppendMessage(welcome)
+		}
+		h.mu.Lock()
+		if c.Sessions == nil {
+			c.Sessions = map[string]struct{}{}
+		}
+		c.Sessions[sess.ID] = struct{}{}
+		h.mu.Unlock()
+
+		msgs := h.Store.ListMessages(sess.ID)
+		h.sendToConn(c.Conn.ID(), protocol.Envelope{
+			ID: uuid.NewString(), Type: protocol.TypeSession,
+			SessionID: sess.ID, Content: "joined",
+			Meta: map[string]any{
+				"session":  sess,
+				"messages": msgs,
+			},
+			Ts: time.Now().UnixMilli(),
+		})
+		return
+	}
+
+	if c.Role == protocol.RoleCS {
+		h.broadcastCSPresence()
+		h.sendToConn(c.Conn.ID(), protocol.Envelope{
+			ID: uuid.NewString(), Type: protocol.TypeSession,
+			Content: "cs_online",
+			Meta: map[string]any{
+				"queue":    h.queueSnapshot(),
+				"sessions": h.Store.ListSessions(),
+				"agents":   h.Store.ListCS(),
+			},
+			Ts: time.Now().UnixMilli(),
+		})
+		// Drain compatible queued sessions now that a seat is online.
+		for _, q := range h.queueSnapshot() {
+			h.tryAutoAssign(q.ID)
+		}
+	}
+}
+
+func (h *Hub) handleChat(c *Client, env protocol.Envelope) {
+	if env.Content == "" || env.SessionID == "" {
+		return
+	}
+	sess, ok := h.Store.GetSession(env.SessionID)
+	if !ok {
+		h.sendToConn(c.Conn.ID(), protocol.New(protocol.TypeError, "session not found"))
+		return
+	}
+
+	now := time.Now().UnixMilli()
+	msg := store.ChatMessage{
+		ID: uuid.NewString(), SessionID: sess.ID,
+		From: c.UserID, FromRole: c.Role, FromName: c.UserName,
+		Content: env.Content, Ts: now, Source: "human",
+	}
+	if c.Role == protocol.RoleUser {
+		msg.FromRole = protocol.RoleUser
+	}
+	if c.Role == protocol.RoleCS {
+		msg.From = c.CSID
+		msg.FromRole = protocol.RoleCS
+		msg.FromName = c.UserName
+	}
+	h.Store.AppendMessage(msg)
+
+	out := protocol.Envelope{
+		ID: msg.ID, Type: protocol.TypeChat, SessionID: sess.ID,
+		From: msg.From, FromRole: msg.FromRole, FromName: msg.FromName,
+		Content: msg.Content, Ts: msg.Ts,
+	}
+
+	// fanout
+	h.sendToUser(sess.UserID, out)
+	if sess.CSID != "" {
+		h.sendToCS(sess.CSID, out)
+	}
+	h.broadcastToCS(protocol.Envelope{
+		ID: uuid.NewString(), Type: protocol.TypeAck, SessionID: sess.ID,
+		Content: "message", Meta: map[string]any{"message": msg, "session": sess}, Ts: now,
+	})
+
+	// AI triage only while in agent stage and message from user
+	if c.Role == protocol.RoleUser && sess.Stage == protocol.StageAgent {
+		h.replyAsAgent(sess, env.Content)
+	}
+}
+
+func (h *Hub) replyAsAgent(sess *store.Session, userText string) {
+	reply := h.Bot.Handle(userText)
+	now := time.Now().UnixMilli()
+	msg := store.ChatMessage{
+		ID: uuid.NewString(), SessionID: sess.ID,
+		From: "agent-bot", FromRole: protocol.RoleAgent, FromName: "智能助手",
+		Content: reply.Content, Ts: now, Source: reply.Source,
+	}
+	h.Store.AppendMessage(msg)
+
+	meta := map[string]any{
+		"suggestCS":  reply.SuggestCS,
+		"skill":      reply.Skill,
+		"confidence": reply.Confidence,
+		"hits":       reply.Hits,
+	}
+	env := protocol.Envelope{
+		ID: msg.ID, Type: protocol.TypeAgentReply, SessionID: sess.ID,
+		From: "agent-bot", FromRole: protocol.RoleAgent, FromName: "智能助手",
+		Content: msg.Content, Meta: meta, Ts: now,
+	}
+	h.sendToUser(sess.UserID, env)
+	h.broadcastToCS(protocol.Envelope{
+		ID: uuid.NewString(), Type: protocol.TypeAck, SessionID: sess.ID,
+		Content: "agent_reply", Meta: map[string]any{"message": msg}, Ts: now,
+	})
+
+	if reply.SuggestCS && (reply.Source == "system" || agent.IsExplicitEscalate(userText)) {
+		h.escalateSession(sess.ID, reply.Skill, userText)
+	} else if reply.Skill != "" {
+		h.Store.UpdateSession(sess.ID, func(s *store.Session) {
+			s.Skill = reply.Skill
+		})
+	}
+}
+
+// exported helper used above - add to agent package
+func init() {}
+
+func (h *Hub) handleEscalate(c *Client, env protocol.Envelope) {
+	if c.Role != protocol.RoleUser {
+		return
+	}
+	sessID := env.SessionID
+	skill := "general"
+	if env.Meta != nil {
+		if s, ok := env.Meta["skill"].(string); ok && s != "" {
+			skill = s
+		}
+	}
+	h.escalateSession(sessID, skill, env.Content)
+}
+
+func (h *Hub) escalateSession(sessionID, skill, note string) {
+	sess, ok := h.Store.UpdateSession(sessionID, func(s *store.Session) {
+		if s.Stage == protocol.StageHuman {
+			return
+		}
+		s.Stage = protocol.StageQueued
+		if skill != "" {
+			s.Skill = skill
+		}
+		if note != "" {
+			s.Summary = agent.Summarize([]string{note})
+		}
+	})
+	if !ok {
+		return
+	}
+	if sess.Stage != protocol.StageQueued {
+		return
+	}
+	h.Store.Enqueue(sessionID)
+
+	sys := store.ChatMessage{
+		ID: uuid.NewString(), SessionID: sessionID,
+		From: "system", FromRole: protocol.RoleSystem, FromName: "系统",
+		Content: "已进入人工队列，正在为您分配客服…",
+		Ts: time.Now().UnixMilli(), Source: "system",
+	}
+	h.Store.AppendMessage(sys)
+	h.sendToUser(sess.UserID, protocol.Envelope{
+		ID: sys.ID, Type: protocol.TypeSystem, SessionID: sessionID,
+		FromRole: protocol.RoleSystem, Content: sys.Content, Ts: sys.Ts,
+		Meta: map[string]any{"stage": protocol.StageQueued, "queueLen": h.Store.QueueLen()},
+	})
+
+	h.broadcastToCS(protocol.Envelope{
+		ID: uuid.NewString(), Type: protocol.TypeEscalate, SessionID: sessionID,
+		Content: "new_queue", Meta: map[string]any{"session": sess, "queue": h.queueSnapshot()},
+		Ts: time.Now().UnixMilli(),
+	})
+
+	// auto-assign if CS available
+	h.tryAutoAssign(sessionID)
+}
+
+func (h *Hub) tryAutoAssign(sessionID string) {
+	sess, ok := h.Store.GetSession(sessionID)
+	if !ok || sess.Stage != protocol.StageQueued {
+		return
+	}
+	cs, ok := h.Store.PickCS(sess.Skill)
+	if !ok {
+		return
+	}
+	h.assignToCS(sessionID, cs.ID)
+}
+
+func (h *Hub) handleAssign(c *Client, env protocol.Envelope) {
+	if c.Role != protocol.RoleCS {
+		return
+	}
+	sessionID := env.SessionID
+	csID := c.CSID
+	if env.Meta != nil {
+		if id, ok := env.Meta["csId"].(string); ok && id != "" {
+			csID = id
+		}
+	}
+	h.assignToCS(sessionID, csID)
+}
+
+func (h *Hub) assignToCS(sessionID, csID string) {
+	cs, ok := h.Store.GetCS(csID)
+	if !ok || !cs.Online {
+		return
+	}
+	sess, ok := h.Store.UpdateSession(sessionID, func(s *store.Session) {
+		s.Stage = protocol.StageHuman
+		s.CSID = csID
+		s.CSName = cs.Name
+	})
+	if !ok {
+		return
+	}
+	h.Store.RemoveFromQueue(sessionID)
+	h.Store.IncCSLoad(csID, 1)
+
+	sys := store.ChatMessage{
+		ID: uuid.NewString(), SessionID: sessionID,
+		From: "system", FromRole: protocol.RoleSystem, FromName: "系统",
+		Content: "已为您接入客服「" + cs.Name + "」，请描述具体需求。",
+		Ts: time.Now().UnixMilli(), Source: "system",
+	}
+	h.Store.AppendMessage(sys)
+
+	payload := protocol.Envelope{
+		ID: uuid.NewString(), Type: protocol.TypeAssign, SessionID: sessionID,
+		Content: "assigned",
+		Meta: map[string]any{
+			"session": sess,
+			"cs":      cs,
+			"message": sys,
+		},
+		Ts: time.Now().UnixMilli(),
+	}
+	h.sendToUser(sess.UserID, payload)
+	h.sendToCS(csID, payload)
+	h.broadcastToCS(protocol.Envelope{
+		ID: uuid.NewString(), Type: protocol.TypeAssign, SessionID: sessionID,
+		Content: "assigned_broadcast",
+		Meta:    map[string]any{"session": sess, "queue": h.queueSnapshot()},
+		Ts:      time.Now().UnixMilli(),
+	})
+}
+
+func (h *Hub) handleTyping(c *Client, env protocol.Envelope) {
+	sess, ok := h.Store.GetSession(env.SessionID)
+	if !ok {
+		return
+	}
+	out := protocol.Envelope{
+		ID: uuid.NewString(), Type: protocol.TypeTyping, SessionID: sess.ID,
+		From: c.UserID, FromRole: c.Role, FromName: c.UserName, Ts: time.Now().UnixMilli(),
+	}
+	if c.Role == protocol.RoleUser && sess.CSID != "" {
+		h.sendToCS(sess.CSID, out)
+	}
+	if c.Role == protocol.RoleCS {
+		h.sendToUser(sess.UserID, out)
+	}
+}
+
+func (h *Hub) queueSnapshot() []store.Session {
+	ids := h.Store.ListQueue()
+	out := make([]store.Session, 0, len(ids))
+	for _, id := range ids {
+		if s, ok := h.Store.GetSession(id); ok {
+			out = append(out, *s)
+		}
+	}
+	return out
+}
+
+func (h *Hub) broadcastCSPresence() {
+	h.broadcastToCS(protocol.Envelope{
+		ID: uuid.NewString(), Type: protocol.TypePresence,
+		Content: "cs_update",
+		Meta:    map[string]any{"agents": h.Store.ListCS(), "queue": h.queueSnapshot()},
+		Ts:      time.Now().UnixMilli(),
+	})
+}
+
+// ManualAssign is used by REST API.
+func (h *Hub) ManualAssign(sessionID, csID string) error {
+	h.assignToCS(sessionID, csID)
+	return nil
+}
+
+// CloseSession closes a session.
+func (h *Hub) CloseSession(sessionID string) (*store.Session, bool) {
+	sess, ok := h.Store.UpdateSession(sessionID, func(s *store.Session) {
+		if s.CSID != "" {
+			h.Store.IncCSLoad(s.CSID, -1)
+		}
+		s.Stage = protocol.StageClosed
+		s.ClosedAt = time.Now().UnixMilli()
+	})
+	if !ok {
+		return nil, false
+	}
+	sys := store.ChatMessage{
+		ID: uuid.NewString(), SessionID: sessionID,
+		From: "system", FromRole: protocol.RoleSystem, FromName: "系统",
+		Content: "会话已结束，感谢您的咨询。",
+		Ts: time.Now().UnixMilli(), Source: "system",
+	}
+	h.Store.AppendMessage(sys)
+	env := protocol.Envelope{
+		ID: sys.ID, Type: protocol.TypeSystem, SessionID: sessionID,
+		Content: sys.Content, Meta: map[string]any{"stage": protocol.StageClosed}, Ts: sys.Ts,
+	}
+	h.sendToUser(sess.UserID, env)
+	if sess.CSID != "" {
+		h.sendToCS(sess.CSID, env)
+	}
+	return sess, true
+}

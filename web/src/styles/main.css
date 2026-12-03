@@ -1,0 +1,164 @@
+:root {
+  --ink: #0b3d4a;
+  --ink-deep: #072c36;
+  --ink-soft: #1a5a6b;
+  --sand: #f3ede2;
+  --sand-2: #e8dfd0;
+  --paper: #fffaf3;
+  --amber: #e8924a;
+  --amber-deep: #c96f28;
+  --mist: #d7e6ea;
+  --ok: #2f8f6b;
+  --warn: #c47b2c;
+  --danger: #c44b4b;
+  --text: #14343c;
+  --muted: #5d737a;
+  --line: rgba(11, 61, 74, 0.12);
+  --shadow: 0 18px 50px rgba(7, 44, 54, 0.14);
+  --radius: 18px;
+  --font-sans: "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-serif: "Noto Serif SC", "Songti SC", serif;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  margin: 0;
+  min-height: 100%;
+}
+
+body {
+  font-family: var(--font-sans);
+  color: var(--text);
+  background:
+    radial-gradient(1200px 600px at 10% -10%, rgba(232, 146, 74, 0.18), transparent 55%),
+    radial-gradient(900px 500px at 100% 0%, rgba(26, 90, 107, 0.16), transparent 50%),
+    linear-gradient(165deg, #f7f2e9 0%, #e7eef0 48%, #f3ede2 100%);
+  background-attachment: fixed;
+}
+
+button,
+input,
+textarea {
+  font: inherit;
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+.btn {
+  appearance: none;
+  border: none;
+  border-radius: 999px;
+  padding: 0.7rem 1.2rem;
+  cursor: pointer;
+  transition: transform 0.18s ease, background 0.18s ease, box-shadow 0.18s ease;
+}
+
+.btn:active {
+  transform: scale(0.98);
+}
+
+.btn-primary {
+  background: var(--ink);
+  color: var(--sand);
+  box-shadow: 0 10px 24px rgba(11, 61, 74, 0.22);
+}
+
+.btn-primary:hover {
+  background: var(--ink-soft);
+}
+
+.btn-accent {
+  background: var(--amber);
+  color: #2a1708;
+  font-weight: 600;
+}
+
+.btn-accent:hover {
+  background: var(--amber-deep);
+  color: #fff;
+}
+
+.btn-ghost {
+  background: transparent;
+  border: 1px solid var(--line);
+  color: var(--ink);
+}
+
+.field {
+  width: 100%;
+  border: 1px solid var(--line);
+  background: rgba(255, 250, 243, 0.9);
+  border-radius: 14px;
+  padding: 0.75rem 0.9rem;
+  outline: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.field:focus {
+  border-color: var(--ink-soft);
+  box-shadow: 0 0 0 3px rgba(26, 90, 107, 0.15);
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.25rem 0.65rem;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  background: var(--mist);
+  color: var(--ink);
+}
+
+.chip.warn {
+  background: rgba(232, 146, 74, 0.2);
+  color: var(--amber-deep);
+}
+
+.chip.ok {
+  background: rgba(47, 143, 107, 0.15);
+  color: var(--ok);
+}
+
+@keyframes rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes pulse-dot {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(1.35);
+    opacity: 0.55;
+  }
+}
+
+@keyframes float-soft {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-6px);
+  }
+}

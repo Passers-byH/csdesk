@@ -1,0 +1,273 @@
+package api
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/csdesk/im-server/internal/hub"
+	"github.com/csdesk/im-server/internal/rag"
+	"github.com/csdesk/im-server/internal/store"
+)
+
+type Server struct {
+	Hub    *hub.Hub
+	Store  *store.MemoryStore
+	RAG    *rag.Engine
+	WebDir string
+}
+
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/health", s.handleHealth)
+	mux.HandleFunc("/api/sessions", s.handleSessions)
+	mux.HandleFunc("/api/sessions/", s.handleSessionSub)
+	mux.HandleFunc("/api/cs", s.handleCS)
+	mux.HandleFunc("/api/queue", s.handleQueue)
+	mux.HandleFunc("/api/kb", s.handleKB)
+	mux.HandleFunc("/api/kb/", s.handleKBItem)
+	mux.HandleFunc("/api/kb/search", s.handleKBSearch)
+	mux.HandleFunc("/api/stats", s.handleStats)
+
+	if s.WebDir != "" {
+		fs := http.FileServer(http.Dir(s.WebDir))
+		mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.URL.Path, "/api/") {
+				http.NotFound(w, r)
+				return
+			}
+			path := filepath.Join(s.WebDir, filepath.Clean(r.URL.Path))
+			if r.URL.Path != "/" {
+				if st, err := os.Stat(path); err == nil && !st.IsDir() {
+					fs.ServeHTTP(w, r)
+					return
+				}
+			}
+			http.ServeFile(w, r, filepath.Join(s.WebDir, "index.html"))
+		})
+	}
+
+	return withCORS(mux)
+}
+
+func withCORS(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func readJSON(r *http.Request, v any) error {
+	defer r.Body.Close()
+	b, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(b, v)
+}
+
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, 200, map[string]any{
+		"ok":      true,
+		"service": "csdesk-im",
+		"engine":  "gnet",
+		"time":    time.Now().UnixMilli(),
+	})
+}
+
+func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, 405, map[string]string{"error": "method not allowed"})
+		return
+	}
+	writeJSON(w, 200, s.Store.ListSessions())
+}
+
+func (s *Server) handleSessionSub(w http.ResponseWriter, r *http.Request) {
+	path := strings.TrimPrefix(r.URL.Path, "/api/sessions/")
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	if len(parts) == 0 || parts[0] == "" {
+		writeJSON(w, 404, map[string]string{"error": "not found"})
+		return
+	}
+	id := parts[0]
+	if len(parts) == 1 && r.Method == http.MethodGet {
+		sess, ok := s.Store.GetSession(id)
+		if !ok {
+			writeJSON(w, 404, map[string]string{"error": "not found"})
+			return
+		}
+		writeJSON(w, 200, map[string]any{
+			"session":  sess,
+			"messages": s.Store.ListMessages(id),
+		})
+		return
+	}
+	if len(parts) == 2 && parts[1] == "messages" && r.Method == http.MethodGet {
+		writeJSON(w, 200, s.Store.ListMessages(id))
+		return
+	}
+	if len(parts) == 2 && parts[1] == "assign" && r.Method == http.MethodPost {
+		var body struct {
+			CSID string `json:"csId"`
+		}
+		if err := readJSON(r, &body); err != nil || body.CSID == "" {
+			writeJSON(w, 400, map[string]string{"error": "csId required"})
+			return
+		}
+		_ = s.Hub.ManualAssign(id, body.CSID)
+		sess, _ := s.Store.GetSession(id)
+		writeJSON(w, 200, sess)
+		return
+	}
+	if len(parts) == 2 && parts[1] == "close" && r.Method == http.MethodPost {
+		sess, ok := s.Hub.CloseSession(id)
+		if !ok {
+			writeJSON(w, 404, map[string]string{"error": "not found"})
+			return
+		}
+		writeJSON(w, 200, sess)
+		return
+	}
+	writeJSON(w, 404, map[string]string{"error": "not found"})
+}
+
+func (s *Server) handleCS(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, 405, map[string]string{"error": "method not allowed"})
+		return
+	}
+	writeJSON(w, 200, s.Store.ListCS())
+}
+
+func (s *Server) handleQueue(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, 405, map[string]string{"error": "method not allowed"})
+		return
+	}
+	ids := s.Store.ListQueue()
+	out := make([]store.Session, 0, len(ids))
+	for _, id := range ids {
+		if sess, ok := s.Store.GetSession(id); ok {
+			out = append(out, *sess)
+		}
+	}
+	writeJSON(w, 200, out)
+}
+
+func (s *Server) handleKB(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		writeJSON(w, 200, s.RAG.List())
+	case http.MethodPost:
+		var doc store.KnowledgeDoc
+		if err := readJSON(r, &doc); err != nil {
+			writeJSON(w, 400, map[string]string{"error": "invalid json"})
+			return
+		}
+		if doc.Title == "" || doc.Content == "" {
+			writeJSON(w, 400, map[string]string{"error": "title and content required"})
+			return
+		}
+		doc.Enabled = true
+		writeJSON(w, 200, s.RAG.Upsert(doc))
+	default:
+		writeJSON(w, 405, map[string]string{"error": "method not allowed"})
+	}
+}
+
+func (s *Server) handleKBItem(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimPrefix(r.URL.Path, "/api/kb/")
+	id = strings.Trim(id, "/")
+	if id == "" {
+		writeJSON(w, 404, map[string]string{"error": "not found"})
+		return
+	}
+	if id == "search" {
+		s.handleKBSearch(w, r)
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		doc, ok := s.RAG.Get(id)
+		if !ok {
+			writeJSON(w, 404, map[string]string{"error": "not found"})
+			return
+		}
+		writeJSON(w, 200, doc)
+	case http.MethodPut:
+		var doc store.KnowledgeDoc
+		if err := readJSON(r, &doc); err != nil {
+			writeJSON(w, 400, map[string]string{"error": "invalid json"})
+			return
+		}
+		doc.ID = id
+		writeJSON(w, 200, s.RAG.Upsert(doc))
+	case http.MethodDelete:
+		if !s.RAG.Delete(id) {
+			writeJSON(w, 404, map[string]string{"error": "not found"})
+			return
+		}
+		writeJSON(w, 200, map[string]bool{"ok": true})
+	default:
+		writeJSON(w, 405, map[string]string{"error": "method not allowed"})
+	}
+}
+
+func (s *Server) handleKBSearch(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, 405, map[string]string{"error": "method not allowed"})
+		return
+	}
+	q := r.URL.Query().Get("q")
+	writeJSON(w, 200, s.RAG.Retrieve(q, 5))
+}
+
+func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
+	sessions := s.Store.ListSessions()
+	var agentN, queuedN, humanN, closedN int
+	for _, sess := range sessions {
+		switch sess.Stage {
+		case "agent":
+			agentN++
+		case "queued":
+			queuedN++
+		case "human":
+			humanN++
+		case "closed":
+			closedN++
+		}
+	}
+	online := 0
+	for _, a := range s.Store.ListCS() {
+		if a.Online {
+			online++
+		}
+	}
+	writeJSON(w, 200, map[string]any{
+		"sessions":       len(sessions),
+		"stageAgent":     agentN,
+		"stageQueued":    queuedN,
+		"stageHuman":     humanN,
+		"stageClosed":    closedN,
+		"queueLen":       s.Store.QueueLen(),
+		"csOnline":       online,
+		"knowledgeDocs":  len(s.RAG.List()),
+	})
+}

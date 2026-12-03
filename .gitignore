@@ -1,0 +1,15 @@
+node_modules/
+dist/
+web/dist/
+server/data/
+*.exe
+*.test
+.DS_Store
+.env
+.env.*
+!.env.example
+.idea/
+.vscode/
+*.log
+/tmp/
+server/bin/
