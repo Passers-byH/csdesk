@@ -183,8 +183,14 @@ function selectLead(s: LeadUser) {
     convertNote: s.convertNote || '',
     signedAtLocal: toDateInput(s.signedAt),
     endedAtLocal: toDateInput(s.endedAt),
-    periodAmount: s.periodAmount ? String(s.periodAmount) : '',
-    deposit: s.deposit ? String(s.deposit) : '',
+    periodAmount:
+      s.periodAmount != null && s.periodAmount !== 0
+        ? String(Math.round(Number(s.periodAmount) * 100) / 100)
+        : '',
+    deposit:
+      s.deposit != null && s.deposit !== 0
+        ? String(Math.round(Number(s.deposit) * 100) / 100)
+        : '',
   }
   notice.value = ''
   confirmOpen.value = false
@@ -195,17 +201,49 @@ function closeDetail() {
   confirmOpen.value = false
 }
 
+function moneyText(v: unknown) {
+  if (v === null || v === undefined) return ''
+  return String(v).trim()
+}
+
+function parseMoney(v: unknown, label: string) {
+  const raw = moneyText(v)
+  if (raw === '') return 0
+  if (!/^\d+(\.\d{0,2})?$/.test(raw)) {
+    throw new Error(`${label}最多保留两位小数`)
+  }
+  const n = Number(raw)
+  if (!Number.isFinite(n) || n < 0) {
+    throw new Error(`${label}格式不正确`)
+  }
+  // 规范化到分
+  return Math.round(n * 100) / 100
+}
+
+function onMoneyInput(field: 'periodAmount' | 'deposit', ev: Event) {
+  const el = ev.target as HTMLInputElement
+  let v = el.value.replace(/[^\d.]/g, '')
+  const firstDot = v.indexOf('.')
+  if (firstDot >= 0) {
+    v =
+      v.slice(0, firstDot + 1) +
+      v
+        .slice(firstDot + 1)
+        .replace(/\./g, '')
+        .slice(0, 2)
+  }
+  form.value[field] = v
+  el.value = v
+}
+
 function buildPayload(confirm: boolean) {
   if (!editing.value) return null
-  const periodAmount = form.value.periodAmount.trim() === '' ? 0 : Number(form.value.periodAmount)
-  const deposit = form.value.deposit.trim() === '' ? 0 : Number(form.value.deposit)
-  if (!Number.isFinite(periodAmount) || !Number.isFinite(deposit)) {
-    throw new Error('金额格式不正确')
-  }
+  const periodAmount = parseMoney(form.value.periodAmount, '每期金额')
+  const deposit = parseMoney(form.value.deposit, '押金')
   // 仅提交转化字段；姓名/手机/地址等留资信息只读
   return {
     convertResult: form.value.convertResult,
-    convertNote: form.value.convertNote.trim(),
+    convertNote: moneyText(form.value.convertNote),
     signedAt: fromDateInput(form.value.signedAtLocal),
     endedAt: fromDateInput(form.value.endedAtLocal),
     periodAmount,
@@ -507,11 +545,25 @@ onMounted(async () => {
             <div class="money-row">
               <label>
                 每期金额（元）
-                <input v-model="form.periodAmount" class="field" type="number" min="0" step="0.01" />
+                <input
+                  :value="form.periodAmount"
+                  class="field"
+                  type="text"
+                  inputmode="decimal"
+                  placeholder="0.00"
+                  @input="onMoneyInput('periodAmount', $event)"
+                />
               </label>
               <label>
                 押金（元）
-                <input v-model="form.deposit" class="field" type="number" min="0" step="0.01" />
+                <input
+                  :value="form.deposit"
+                  class="field"
+                  type="text"
+                  inputmode="decimal"
+                  placeholder="0.00"
+                  @input="onMoneyInput('deposit', $event)"
+                />
               </label>
             </div>
             <div v-if="editing.convertAt" class="kv">
