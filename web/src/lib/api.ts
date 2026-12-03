@@ -3,6 +3,7 @@ import type {
   AppUser,
   AuthResponse,
   CSAgent,
+  CSGroup,
   EmbedStatus,
   KnowledgeDoc,
   LLMSettings,
@@ -84,6 +85,7 @@ export const api = {
   close: (sessionId: string) =>
     req<Session>(`/api/sessions/${sessionId}/close`, { method: 'POST' }),
   cs: () => req<CSAgent[]>('/api/cs'),
+  csGroups: () => req<CSGroup[]>('/api/cs/groups'),
   queue: () => req<Session[]>('/api/queue'),
   kbList: () => req<KnowledgeDoc[]>('/api/kb'),
   kbCreate: (doc: Partial<KnowledgeDoc>) =>

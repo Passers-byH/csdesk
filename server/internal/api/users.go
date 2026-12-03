@@ -32,6 +32,7 @@ func (s *Server) handleUsers(w http.ResponseWriter, r *http.Request) {
 			DisplayName string `json:"displayName"`
 			Role        string `json:"role"`
 			Skill       string `json:"skill"`
+			GroupID     string `json:"groupId"`
 			Phone       string `json:"phone"`
 			Enabled     *bool  `json:"enabled"`
 		}
@@ -69,9 +70,14 @@ func (s *Server) handleUsers(w http.ResponseWriter, r *http.Request) {
 		if role == "cs" && body.Skill != "" {
 			// keep readable ids for seeded-like agents optional
 		}
+		skill := defaultSkill(body.Skill)
+		groupID := store.NormalizeGroupID(body.GroupID)
+		if groupID == "general" {
+			groupID = store.NormalizeGroupID(skill)
+		}
 		user, err := s.Users.Create(store.AppUser{
 			ID: id, Username: body.Username, PasswordHash: hash,
-			DisplayName: name, Role: role, Skill: defaultSkill(body.Skill),
+			DisplayName: name, Role: role, Skill: skill, GroupID: groupID,
 			Phone: strings.TrimSpace(body.Phone), Enabled: enabled,
 		})
 		if err == store.ErrUserExists {
@@ -111,6 +117,7 @@ func (s *Server) handleUserItem(w http.ResponseWriter, r *http.Request) {
 			DisplayName *string `json:"displayName"`
 			Role        *string `json:"role"`
 			Skill       *string `json:"skill"`
+			GroupID     *string `json:"groupId"`
 			Phone       *string `json:"phone"`
 			Enabled     *bool   `json:"enabled"`
 			Password    *string `json:"password"`
@@ -131,6 +138,15 @@ func (s *Server) handleUserItem(w http.ResponseWriter, r *http.Request) {
 			}
 			if body.Skill != nil {
 				u.Skill = defaultSkill(*body.Skill)
+				if body.GroupID == nil {
+					u.GroupID = store.NormalizeGroupID(u.Skill)
+				}
+			}
+			if body.GroupID != nil {
+				u.GroupID = store.NormalizeGroupID(*body.GroupID)
+				if body.Skill == nil {
+					u.Skill = u.GroupID
+				}
 			}
 			if body.Phone != nil {
 				u.Phone = strings.TrimSpace(*body.Phone)
@@ -184,12 +200,18 @@ func (s *Server) syncCSAgent(user *store.AppUser) error {
 	if skill == "" {
 		skill = "general"
 	}
+	groupID := store.NormalizeGroupID(user.GroupID)
+	if groupID == "general" {
+		groupID = store.NormalizeGroupID(skill)
+	}
 	maxLoad := 5
 	if user.Role == "admin" {
 		maxLoad = 20
 	}
-	// Ensure CS roster entry exists for desk routing / presence.
+	if existing, ok := s.Store.GetCS(user.ID); ok && existing.MaxLoad > 0 {
+		maxLoad = existing.MaxLoad
+	}
 	return s.Store.UpsertCSAgent(store.CSAgent{
-		ID: user.ID, Name: user.DisplayName, Skill: skill, MaxLoad: maxLoad,
+		ID: user.ID, Name: user.DisplayName, Skill: skill, GroupID: groupID, MaxLoad: maxLoad,
 	})
 }

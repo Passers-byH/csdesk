@@ -34,7 +34,8 @@ func SeedUsers(users *UserStore, st Store) error {
 		}
 		u, err := users.Create(AppUser{
 			ID: item.ID, Username: item.Username, PasswordHash: hash,
-			DisplayName: item.Name, Role: item.Role, Skill: item.Skill, Enabled: true,
+			DisplayName: item.Name, Role: item.Role, Skill: item.Skill,
+			GroupID: item.Skill, Enabled: true,
 		})
 		if err != nil {
 			return err
@@ -47,7 +48,9 @@ func SeedUsers(users *UserStore, st Store) error {
 			if u.Role == "admin" {
 				maxLoad = 20
 			}
-			if err := st.UpsertCSAgent(CSAgent{ID: u.ID, Name: u.DisplayName, Skill: u.Skill, MaxLoad: maxLoad}); err != nil {
+			if err := st.UpsertCSAgent(CSAgent{
+				ID: u.ID, Name: u.DisplayName, Skill: u.Skill, GroupID: u.GroupID, MaxLoad: maxLoad,
+			}); err != nil {
 				return err
 			}
 		}

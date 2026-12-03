@@ -89,7 +89,7 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
 			_ = tx.Rollback(ctx)
 			return fmt.Errorf("migrate %s: %w", name, err)
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO schema_migrations(filename) VALUES($1)`, name); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO schema_migrations(filename) VALUES($1) ON CONFLICT DO NOTHING`, name); err != nil {
 			_ = tx.Rollback(ctx)
 			return err
 		}

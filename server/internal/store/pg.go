@@ -47,24 +47,63 @@ func (s *PGStore) UpsertCSAgent(a CSAgent) error {
 	if a.LastSeen == 0 {
 		a.LastSeen = time.Now().UnixMilli()
 	}
+	if a.Skill == "" {
+		a.Skill = "general"
+	}
+	a.GroupID = NormalizeGroupID(a.GroupID)
+	if a.GroupID == "general" && a.Skill != "" {
+		a.GroupID = NormalizeGroupID(a.Skill)
+	}
 	_, err := s.pool.Exec(ctx, `
-		INSERT INTO cs_agents (id, name, skill, online, load_count, max_load, last_seen)
-		VALUES ($1,$2,$3,FALSE,0,$4,$5)
+		INSERT INTO cs_agents (id, name, skill, group_id, online, load_count, max_load, last_seen)
+		VALUES ($1,$2,$3,$4,FALSE,0,$5,$6)
 		ON CONFLICT (id) DO UPDATE SET
 			name=EXCLUDED.name,
 			skill=EXCLUDED.skill,
+			group_id=EXCLUDED.group_id,
 			max_load=EXCLUDED.max_load
-	`, a.ID, a.Name, a.Skill, a.MaxLoad, a.LastSeen)
+	`, a.ID, a.Name, a.Skill, a.GroupID, a.MaxLoad, a.LastSeen)
 	return err
+}
+
+func (s *PGStore) EnsureCSAgent(a CSAgent) error {
+	return s.UpsertCSAgent(a)
+}
+
+func (s *PGStore) ListGroups() []CSGroup {
+	ctx, cancel := s.ctx()
+	defer cancel()
+	rows, err := s.pool.Query(ctx, `
+		SELECT id, name, sort_order FROM cs_groups ORDER BY sort_order, id
+	`)
+	if err != nil {
+		return []CSGroup{
+			{ID: "billing", Name: "账单组", SortOrder: 10},
+			{ID: "product", Name: "产品组", SortOrder: 20},
+			{ID: "technical", Name: "技术组", SortOrder: 30},
+			{ID: "general", Name: "综合组", SortOrder: 40},
+		}
+	}
+	defer rows.Close()
+	out := make([]CSGroup, 0)
+	for rows.Next() {
+		var g CSGroup
+		if err := rows.Scan(&g.ID, &g.Name, &g.SortOrder); err != nil {
+			continue
+		}
+		out = append(out, g)
+	}
+	return out
 }
 
 func (s *PGStore) SeedCS() error {
 	now := time.Now().UnixMilli()
 	defaults := []CSAgent{
-		{ID: "cs-billing-01", Name: "小陈·账单", Skill: "billing", MaxLoad: 5, LastSeen: now},
-		{ID: "cs-product-01", Name: "小周·产品", Skill: "product", MaxLoad: 5, LastSeen: now},
-		{ID: "cs-tech-01", Name: "小李·技术", Skill: "technical", MaxLoad: 5, LastSeen: now},
-		{ID: "cs-general-01", Name: "小王·综合", Skill: "general", MaxLoad: 8, LastSeen: now},
+		{ID: "cs-billing-01", Name: "小陈·账单", Skill: "billing", GroupID: "billing", MaxLoad: 5, LastSeen: now},
+		{ID: "cs-product-01", Name: "小周·产品", Skill: "product", GroupID: "product", MaxLoad: 5, LastSeen: now},
+		{ID: "cs-tech-01", Name: "小李·技术", Skill: "technical", GroupID: "technical", MaxLoad: 5, LastSeen: now},
+		{ID: "cs-general-01", Name: "小王·综合", Skill: "general", GroupID: "general", MaxLoad: 8, LastSeen: now},
+		{ID: "admin-001", Name: "系统管理员", Skill: "general", GroupID: "general", MaxLoad: 20, LastSeen: now},
 	}
 	for _, a := range defaults {
 		if err := s.UpsertCSAgent(a); err != nil {
@@ -80,16 +119,24 @@ func (s *PGStore) UpsertSession(sess *Session) error {
 	if sess.Tags == nil {
 		sess.Tags = []string{}
 	}
+	if sess.Skill == "" {
+		sess.Skill = "general"
+	}
+	sess.GroupID = NormalizeGroupID(sess.GroupID)
+	if sess.GroupID == "general" && sess.Skill != "" {
+		sess.GroupID = NormalizeGroupID(sess.Skill)
+	}
 	_, err := s.pool.Exec(ctx, `
 		INSERT INTO sessions (
-			id, user_id, user_name, stage, skill, cs_id, cs_name, summary, tags,
+			id, user_id, user_name, stage, skill, group_id, cs_id, cs_name, summary, tags,
 			created_at, updated_at, closed_at, message_count
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
 		ON CONFLICT (id) DO UPDATE SET
 			user_id=EXCLUDED.user_id,
 			user_name=EXCLUDED.user_name,
 			stage=EXCLUDED.stage,
 			skill=EXCLUDED.skill,
+			group_id=EXCLUDED.group_id,
 			cs_id=EXCLUDED.cs_id,
 			cs_name=EXCLUDED.cs_name,
 			summary=EXCLUDED.summary,
@@ -97,7 +144,7 @@ func (s *PGStore) UpsertSession(sess *Session) error {
 			updated_at=EXCLUDED.updated_at,
 			closed_at=EXCLUDED.closed_at,
 			message_count=EXCLUDED.message_count
-	`, sess.ID, sess.UserID, sess.UserName, sess.Stage, sess.Skill, sess.CSID, sess.CSName,
+	`, sess.ID, sess.UserID, sess.UserName, sess.Stage, sess.Skill, sess.GroupID, sess.CSID, sess.CSName,
 		sess.Summary, sess.Tags, sess.CreatedAt, sess.UpdatedAt, sess.ClosedAt, sess.MessageCount)
 	return err
 }
@@ -110,7 +157,7 @@ func scanSession(row sessionScanner) (*Session, error) {
 	var sess Session
 	var tags []string
 	err := row.Scan(
-		&sess.ID, &sess.UserID, &sess.UserName, &sess.Stage, &sess.Skill,
+		&sess.ID, &sess.UserID, &sess.UserName, &sess.Stage, &sess.Skill, &sess.GroupID,
 		&sess.CSID, &sess.CSName, &sess.Summary, &tags,
 		&sess.CreatedAt, &sess.UpdatedAt, &sess.ClosedAt, &sess.MessageCount,
 	)
@@ -121,15 +168,22 @@ func scanSession(row sessionScanner) (*Session, error) {
 		tags = []string{}
 	}
 	sess.Tags = tags
+	sess.GroupID = NormalizeGroupID(sess.GroupID)
+	if sess.GroupID == "general" && sess.Skill != "" && sess.Skill != "general" {
+		sess.GroupID = NormalizeGroupID(sess.Skill)
+	}
 	return &sess, nil
 }
+
+const sessionSelectCols = `
+	id, user_id, user_name, stage, skill, COALESCE(group_id, skill, 'general'),
+	cs_id, cs_name, summary, tags, created_at, updated_at, closed_at, message_count`
 
 func (s *PGStore) GetSession(id string) (*Session, bool) {
 	ctx, cancel := s.ctx()
 	defer cancel()
 	sess, err := scanSession(s.pool.QueryRow(ctx, `
-		SELECT id, user_id, user_name, stage, skill, cs_id, cs_name, summary, tags,
-		       created_at, updated_at, closed_at, message_count
+		SELECT `+sessionSelectCols+`
 		FROM sessions WHERE id=$1
 	`, id))
 	if err != nil {
@@ -142,8 +196,7 @@ func (s *PGStore) ListSessions() []Session {
 	ctx, cancel := s.ctx()
 	defer cancel()
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, user_id, user_name, stage, skill, cs_id, cs_name, summary, tags,
-		       created_at, updated_at, closed_at, message_count
+		SELECT `+sessionSelectCols+`
 		FROM sessions ORDER BY updated_at DESC
 	`)
 	if err != nil {
@@ -299,10 +352,14 @@ func (s *PGStore) SetCSOnline(id string, online bool, connID string) (*CSAgent, 
 	now := time.Now().UnixMilli()
 	load := 0
 	if online {
-		// keep existing load when coming online; only clear on offline
 		var cur int
-		_ = s.pool.QueryRow(ctx, `SELECT load_count FROM cs_agents WHERE id=$1`, id).Scan(&cur)
-		load = cur
+		err := s.pool.QueryRow(ctx, `SELECT load_count FROM cs_agents WHERE id=$1`, id).Scan(&cur)
+		if err != nil {
+			// Missing roster row — create a stub so desk assign/send can work.
+			_ = s.UpsertCSAgent(CSAgent{ID: id, Name: id, Skill: "general", GroupID: "general", MaxLoad: 5})
+		} else {
+			load = cur
+		}
 	}
 	tag, err := s.pool.Exec(ctx, `
 		UPDATE cs_agents
@@ -327,12 +384,13 @@ func (s *PGStore) GetCS(id string) (*CSAgent, bool) {
 	defer cancel()
 	var a CSAgent
 	err := s.pool.QueryRow(ctx, `
-		SELECT id, name, skill, online, load_count, max_load, last_seen
+		SELECT id, name, skill, COALESCE(group_id, skill, 'general'), online, load_count, max_load, last_seen
 		FROM cs_agents WHERE id=$1
-	`, id).Scan(&a.ID, &a.Name, &a.Skill, &a.Online, &a.Load, &a.MaxLoad, &a.LastSeen)
+	`, id).Scan(&a.ID, &a.Name, &a.Skill, &a.GroupID, &a.Online, &a.Load, &a.MaxLoad, &a.LastSeen)
 	if err != nil {
 		return nil, false
 	}
+	a.GroupID = NormalizeGroupID(a.GroupID)
 	s.mu.RLock()
 	a.ConnID = s.connID[id]
 	s.mu.RUnlock()
@@ -343,8 +401,8 @@ func (s *PGStore) ListCS() []CSAgent {
 	ctx, cancel := s.ctx()
 	defer cancel()
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, name, skill, online, load_count, max_load, last_seen
-		FROM cs_agents ORDER BY skill, name
+		SELECT id, name, skill, COALESCE(group_id, skill, 'general'), online, load_count, max_load, last_seen
+		FROM cs_agents ORDER BY group_id, skill, name
 	`)
 	if err != nil {
 		return nil
@@ -355,16 +413,30 @@ func (s *PGStore) ListCS() []CSAgent {
 	out := make([]CSAgent, 0)
 	for rows.Next() {
 		var a CSAgent
-		if err := rows.Scan(&a.ID, &a.Name, &a.Skill, &a.Online, &a.Load, &a.MaxLoad, &a.LastSeen); err != nil {
+		if err := rows.Scan(&a.ID, &a.Name, &a.Skill, &a.GroupID, &a.Online, &a.Load, &a.MaxLoad, &a.LastSeen); err != nil {
 			continue
 		}
+		a.GroupID = NormalizeGroupID(a.GroupID)
 		a.ConnID = s.connID[a.ID]
 		out = append(out, a)
 	}
 	return out
 }
 
+func (s *PGStore) ListCSByGroup(groupID string) []CSAgent {
+	groupID = NormalizeGroupID(groupID)
+	all := s.ListCS()
+	out := make([]CSAgent, 0, len(all))
+	for _, a := range all {
+		if SameGroup(a.GroupID, groupID) {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
 func (s *PGStore) PickCS(skill string) (*CSAgent, bool) {
+	groupID := NormalizeGroupID(skill)
 	agents := s.ListCS()
 	var best *CSAgent
 	for i := range agents {
@@ -372,7 +444,7 @@ func (s *PGStore) PickCS(skill string) (*CSAgent, bool) {
 		if !a.Online || a.Load >= a.MaxLoad {
 			continue
 		}
-		if skill != "" && skill != "general" && a.Skill != skill && a.Skill != "general" {
+		if !SameGroup(a.GroupID, groupID) {
 			continue
 		}
 		if best == nil || a.Load < best.Load {
@@ -382,13 +454,6 @@ func (s *PGStore) PickCS(skill string) (*CSAgent, bool) {
 	}
 	if best != nil {
 		return best, true
-	}
-	for i := range agents {
-		a := agents[i]
-		if a.Online && a.Load < a.MaxLoad {
-			cp := a
-			return &cp, true
-		}
 	}
 	return nil, false
 }
@@ -414,8 +479,7 @@ func (s *PGStore) UpdateSession(id string, fn func(*Session)) (*Session, bool) {
 	defer tx.Rollback(ctx)
 
 	row := tx.QueryRow(ctx, `
-		SELECT id, user_id, user_name, stage, skill, cs_id, cs_name, summary, tags,
-		       created_at, updated_at, closed_at, message_count
+		SELECT `+sessionSelectCols+`
 		FROM sessions WHERE id=$1 FOR UPDATE
 	`, id)
 	sess, err := scanSession(row)
@@ -427,12 +491,19 @@ func (s *PGStore) UpdateSession(id string, fn func(*Session)) (*Session, bool) {
 	if sess.Tags == nil {
 		sess.Tags = []string{}
 	}
+	if sess.Skill == "" {
+		sess.Skill = "general"
+	}
+	sess.GroupID = NormalizeGroupID(sess.GroupID)
+	if sess.GroupID == "general" || sess.GroupID == "" {
+		sess.GroupID = NormalizeGroupID(sess.Skill)
+	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE sessions SET
-			user_id=$2, user_name=$3, stage=$4, skill=$5, cs_id=$6, cs_name=$7,
-			summary=$8, tags=$9, updated_at=$10, closed_at=$11, message_count=$12
+			user_id=$2, user_name=$3, stage=$4, skill=$5, group_id=$6, cs_id=$7, cs_name=$8,
+			summary=$9, tags=$10, updated_at=$11, closed_at=$12, message_count=$13
 		WHERE id=$1
-	`, sess.ID, sess.UserID, sess.UserName, sess.Stage, sess.Skill, sess.CSID, sess.CSName,
+	`, sess.ID, sess.UserID, sess.UserName, sess.Stage, sess.Skill, sess.GroupID, sess.CSID, sess.CSName,
 		sess.Summary, sess.Tags, sess.UpdatedAt, sess.ClosedAt, sess.MessageCount); err != nil {
 		return nil, false
 	}

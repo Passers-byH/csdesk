@@ -15,6 +15,7 @@ type publicUser struct {
 	DisplayName string `json:"displayName"`
 	Role        string `json:"role"`
 	Skill       string `json:"skill"`
+	GroupID     string `json:"groupId"`
 	Phone       string `json:"phone"`
 	Enabled     bool   `json:"enabled"`
 	CreatedAt   int64  `json:"createdAt"`
@@ -22,9 +23,13 @@ type publicUser struct {
 }
 
 func toPublic(u *store.AppUser) publicUser {
+	groupID := store.NormalizeGroupID(u.GroupID)
+	if groupID == "general" && u.Skill != "" {
+		groupID = store.NormalizeGroupID(u.Skill)
+	}
 	return publicUser{
 		ID: u.ID, Username: u.Username, DisplayName: u.DisplayName,
-		Role: u.Role, Skill: u.Skill, Phone: u.Phone, Enabled: u.Enabled,
+		Role: u.Role, Skill: u.Skill, GroupID: groupID, Phone: u.Phone, Enabled: u.Enabled,
 		CreatedAt: u.CreatedAt, UpdatedAt: u.UpdatedAt,
 	}
 }
@@ -146,6 +151,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 403, map[string]string{"error": "account disabled"})
 		return
 	}
+	_ = s.syncCSAgent(user)
 	token, err := auth.IssueToken(auth.Claims{
 		UserID: user.ID, Username: user.Username, Name: user.DisplayName,
 		Role: user.Role, Skill: user.Skill,
@@ -171,5 +177,6 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 401, map[string]string{"error": "unauthorized"})
 		return
 	}
+	_ = s.syncCSAgent(user)
 	writeJSON(w, 200, toPublic(user))
 }

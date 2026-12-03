@@ -43,6 +43,12 @@ export const useAuthStore = defineStore('auth', {
         this.booted = true
       }
     },
+    async refreshMe() {
+      if (!this.token) return null
+      this.user = await api.me()
+      this.persist()
+      return this.user
+    },
     async login(username: string, password: string) {
       const res = await api.login(username, password)
       this.token = res.token

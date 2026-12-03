@@ -9,8 +9,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/csdesk/im-server/internal/auth"
 	"github.com/csdesk/im-server/internal/hub"
 	"github.com/csdesk/im-server/internal/llm"
+	"github.com/csdesk/im-server/internal/protocol"
 	"github.com/csdesk/im-server/internal/rag"
 	"github.com/csdesk/im-server/internal/redisx"
 	"github.com/csdesk/im-server/internal/store"
@@ -38,6 +40,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/sessions", s.handleSessions)
 	mux.HandleFunc("/api/sessions/", s.handleSessionSub)
 	mux.HandleFunc("/api/cs", s.handleCS)
+	mux.HandleFunc("/api/cs/groups", s.handleCSGroups)
 	mux.HandleFunc("/api/queue", s.handleQueue)
 	mux.HandleFunc("/api/kb", s.handleKB)
 	mux.HandleFunc("/api/kb/", s.handleKBItem)
@@ -117,7 +120,38 @@ func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 405, map[string]string{"error": "method not allowed"})
 		return
 	}
-	writeJSON(w, 200, s.Store.ListSessions())
+	claims, ok := s.requireAuth(w, r, "admin", "cs")
+	if !ok {
+		return
+	}
+	writeJSON(w, 200, s.filterSessionsForViewer(s.Store.ListSessions(), claims))
+}
+
+func (s *Server) viewerGroup(claims *auth.Claims) (groupID string, isAdmin bool) {
+	isAdmin = claims.Role == "admin"
+	user, err := s.Users.GetByID(claims.UserID)
+	if err != nil {
+		return store.NormalizeGroupID(claims.Skill), isAdmin
+	}
+	groupID = store.NormalizeGroupID(user.GroupID)
+	if groupID == "general" {
+		groupID = store.NormalizeGroupID(user.Skill)
+	}
+	return groupID, isAdmin
+}
+
+func (s *Server) filterSessionsForViewer(all []store.Session, claims *auth.Claims) []store.Session {
+	groupID, isAdmin := s.viewerGroup(claims)
+	if isAdmin {
+		return all
+	}
+	out := make([]store.Session, 0, len(all))
+	for _, sess := range all {
+		if store.SessionVisibleToGroup(sess, groupID, claims.UserID) {
+			out = append(out, sess)
+		}
+	}
+	return out
 }
 
 func (s *Server) handleSessionSub(w http.ResponseWriter, r *http.Request) {
@@ -129,10 +163,21 @@ func (s *Server) handleSessionSub(w http.ResponseWriter, r *http.Request) {
 	}
 	id := parts[0]
 	if len(parts) == 1 && r.Method == http.MethodGet {
+		claims, ok := s.requireAuth(w, r, "admin", "cs")
+		if !ok {
+			return
+		}
 		sess, ok := s.Store.GetSession(id)
 		if !ok {
 			writeJSON(w, 404, map[string]string{"error": "not found"})
 			return
+		}
+		if claims.Role != "admin" {
+			groupID, _ := s.viewerGroup(claims)
+			if !store.SessionVisibleToGroup(*sess, groupID, claims.UserID) {
+				writeJSON(w, 403, map[string]string{"error": "无权查看其他分组的会话"})
+				return
+			}
 		}
 		writeJSON(w, 200, map[string]any{
 			"session":  sess,
@@ -141,6 +186,9 @@ func (s *Server) handleSessionSub(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(parts) == 1 && r.Method == http.MethodPatch {
+		if _, ok := s.requireAuth(w, r, "admin", "cs"); !ok {
+			return
+		}
 		var body struct {
 			Summary *string  `json:"summary"`
 			Skill   *string  `json:"skill"`
@@ -156,6 +204,7 @@ func (s *Server) handleSessionSub(w http.ResponseWriter, r *http.Request) {
 			}
 			if body.Skill != nil && *body.Skill != "" {
 				sess.Skill = *body.Skill
+				sess.GroupID = store.NormalizeGroupID(*body.Skill)
 			}
 			if body.Tags != nil {
 				sess.Tags = body.Tags
@@ -173,6 +222,10 @@ func (s *Server) handleSessionSub(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(parts) == 2 && parts[1] == "assign" && r.Method == http.MethodPost {
+		claims, ok := s.requireAuth(w, r, "admin", "cs")
+		if !ok {
+			return
+		}
 		var body struct {
 			CSID string `json:"csId"`
 		}
@@ -180,7 +233,29 @@ func (s *Server) handleSessionSub(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 400, map[string]string{"error": "csId required"})
 			return
 		}
-		_ = s.Hub.ManualAssign(id, body.CSID)
+		// Non-admin may only assign/transfer within their own group, and only to same-group seats.
+		if claims.Role != "admin" {
+			groupID, _ := s.viewerGroup(claims)
+			target, ok := s.Store.GetCS(body.CSID)
+			if !ok {
+				writeJSON(w, 400, map[string]string{"error": "目标坐席不存在"})
+				return
+			}
+			if !store.SameGroup(target.GroupID, groupID) {
+				writeJSON(w, 403, map[string]string{"error": "只能转接给同组坐席"})
+				return
+			}
+			if sess, ok := s.Store.GetSession(id); ok {
+				if sess.Stage != protocol.StageAgent && !store.SessionVisibleToGroup(*sess, groupID, claims.UserID) {
+					writeJSON(w, 403, map[string]string{"error": "无权接待其他分组的会话"})
+					return
+				}
+			}
+		}
+		if err := s.Hub.ManualAssign(id, body.CSID); err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
 		sess, _ := s.Store.GetSession(id)
 		writeJSON(w, 200, sess)
 		return
@@ -202,12 +277,36 @@ func (s *Server) handleCS(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 405, map[string]string{"error": "method not allowed"})
 		return
 	}
-	writeJSON(w, 200, s.Store.ListCS())
+	claims, ok := s.requireAuth(w, r, "admin", "cs")
+	if !ok {
+		return
+	}
+	if claims.Role == "admin" {
+		writeJSON(w, 200, s.Store.ListCS())
+		return
+	}
+	groupID, _ := s.viewerGroup(claims)
+	writeJSON(w, 200, s.Store.ListCSByGroup(groupID))
+}
+
+func (s *Server) handleCSGroups(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, 405, map[string]string{"error": "method not allowed"})
+		return
+	}
+	if _, ok := s.requireAuth(w, r, "admin", "cs"); !ok {
+		return
+	}
+	writeJSON(w, 200, s.Store.ListGroups())
 }
 
 func (s *Server) handleQueue(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeJSON(w, 405, map[string]string{"error": "method not allowed"})
+		return
+	}
+	claims, ok := s.requireAuth(w, r, "admin", "cs")
+	if !ok {
 		return
 	}
 	ids := s.Store.ListQueue()
@@ -217,7 +316,7 @@ func (s *Server) handleQueue(w http.ResponseWriter, r *http.Request) {
 			out = append(out, *sess)
 		}
 	}
-	writeJSON(w, 200, out)
+	writeJSON(w, 200, s.filterSessionsForViewer(out, claims))
 }
 
 func (s *Server) handleKB(w http.ResponseWriter, r *http.Request) {

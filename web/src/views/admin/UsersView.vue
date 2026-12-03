@@ -17,6 +17,7 @@ const form = ref({
   displayName: '',
   role: 'user' as AccountRole,
   skill: 'general',
+  groupId: 'general',
   phone: '',
   enabled: true,
 })
@@ -27,10 +28,10 @@ const roleLabel: Record<AccountRole, string> = {
   admin: '管理员',
 }
 const skillLabel: Record<string, string> = {
-  billing: '账单',
-  product: '产品',
-  technical: '技术',
-  general: '综合',
+  billing: '账单组',
+  product: '产品组',
+  technical: '技术组',
+  general: '综合组',
 }
 
 const filtered = computed(() => {
@@ -68,6 +69,7 @@ function reset() {
     displayName: '',
     role: 'user',
     skill: 'general',
+    groupId: 'general',
     phone: '',
     enabled: true,
   }
@@ -80,7 +82,8 @@ function edit(u: AppUser) {
     password: '',
     displayName: u.displayName,
     role: u.role,
-    skill: u.skill || 'general',
+    skill: u.skill || u.groupId || 'general',
+    groupId: u.groupId || u.skill || 'general',
     phone: u.phone || '',
     enabled: u.enabled,
   }
@@ -94,7 +97,8 @@ async function save() {
       await api.updateUser(form.value.id, {
         displayName: form.value.displayName,
         role: form.value.role,
-        skill: form.value.skill,
+        skill: form.value.groupId || form.value.skill,
+        groupId: form.value.groupId || form.value.skill,
         phone: form.value.phone,
         enabled: form.value.enabled,
         ...(form.value.password ? { password: form.value.password } : {}),
@@ -110,7 +114,8 @@ async function save() {
         password: form.value.password,
         displayName: form.value.displayName,
         role: form.value.role,
-        skill: form.value.skill,
+        skill: form.value.groupId || form.value.skill,
+        groupId: form.value.groupId || form.value.skill,
         phone: form.value.phone,
         enabled: form.value.enabled,
       })
@@ -218,13 +223,17 @@ onMounted(load)
               <option value="admin">管理员</option>
             </select>
           </label>
-          <label v-if="form.role === 'cs'">
-            技能组
-            <select v-model="form.skill" class="field">
-              <option value="billing">账单</option>
-              <option value="product">产品</option>
-              <option value="technical">技术</option>
-              <option value="general">综合</option>
+          <label v-if="form.role === 'cs' || form.role === 'admin'">
+            客服分组
+            <select
+              v-model="form.groupId"
+              class="field"
+              @change="form.skill = form.groupId"
+            >
+              <option value="billing">账单组</option>
+              <option value="product">产品组</option>
+              <option value="technical">技术组</option>
+              <option value="general">综合组</option>
             </select>
           </label>
           <label>
@@ -256,7 +265,9 @@ onMounted(load)
           </div>
           <p>
             {{ roleLabel[u.role] }}
-            <template v-if="u.role === 'cs'"> · {{ skillLabel[u.skill] || u.skill }}</template>
+            <template v-if="u.role === 'cs' || u.role === 'admin'">
+              · {{ skillLabel[u.groupId || u.skill] || u.groupId || u.skill }}
+            </template>
             <template v-if="u.phone"> · {{ u.phone }}</template>
             · {{ formatTime(u.createdAt) }}
           </p>

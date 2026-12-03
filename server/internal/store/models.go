@@ -1,15 +1,24 @@
 package store
 
+import "strings"
+
 type User struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
 	Role string `json:"role"` // user | cs | agent
 }
 
+type CSGroup struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	SortOrder int    `json:"sortOrder"`
+}
+
 type CSAgent struct {
 	ID       string `json:"id"`
 	Name     string `json:"name"`
 	Skill    string `json:"skill"` // billing | product | general | technical
+	GroupID  string `json:"groupId"`
 	Online   bool   `json:"online"`
 	Load     int    `json:"load"`
 	MaxLoad  int    `json:"maxLoad"`
@@ -23,6 +32,7 @@ type Session struct {
 	UserName     string   `json:"userName"`
 	Stage        string   `json:"stage"`
 	Skill        string   `json:"skill"`
+	GroupID      string   `json:"groupId"`
 	CSID         string   `json:"csId,omitempty"`
 	CSName       string   `json:"csName,omitempty"`
 	Summary      string   `json:"summary"`
@@ -68,11 +78,36 @@ type Store interface {
 	QueueLen() int
 	ListQueue() []string
 	SetCSOnline(id string, online bool, connID string) (*CSAgent, bool)
+	EnsureCSAgent(a CSAgent) error
 	GetCS(id string) (*CSAgent, bool)
 	ListCS() []CSAgent
+	ListCSByGroup(groupID string) []CSAgent
+	ListGroups() []CSGroup
 	PickCS(skill string) (*CSAgent, bool)
 	IncCSLoad(id string, delta int) error
 	UpdateSession(id string, fn func(*Session)) (*Session, bool)
 	ResetRuntimeState() error
 	UpsertCSAgent(a CSAgent) error
+}
+
+// NormalizeGroupID maps empty / unknown values to general.
+func NormalizeGroupID(id string) string {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return "general"
+	}
+	return id
+}
+
+// SameGroup reports whether two group ids match after normalize.
+func SameGroup(a, b string) bool {
+	return NormalizeGroupID(a) == NormalizeGroupID(b)
+}
+
+// SessionVisibleToGroup is true when a CS in groupID may view the session.
+func SessionVisibleToGroup(sess Session, groupID, csID string) bool {
+	if sess.CSID != "" && sess.CSID == csID {
+		return true
+	}
+	return SameGroup(sess.GroupID, groupID) || SameGroup(sess.Skill, groupID)
 }

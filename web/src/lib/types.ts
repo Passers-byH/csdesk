@@ -21,6 +21,7 @@ export interface Session {
   userName: string
   stage: Stage
   skill: string
+  groupId?: string
   csId?: string
   csName?: string
   summary: string
@@ -46,10 +47,17 @@ export interface CSAgent {
   id: string
   name: string
   skill: string
+  groupId?: string
   online: boolean
   load: number
   maxLoad: number
   lastSeen: number
+}
+
+export interface CSGroup {
+  id: string
+  name: string
+  sortOrder: number
 }
 
 export interface KnowledgeDoc {
@@ -129,6 +137,7 @@ export interface AppUser {
   displayName: string
   role: AccountRole
   skill: string
+  groupId?: string
   phone: string
   enabled: boolean
   createdAt: number

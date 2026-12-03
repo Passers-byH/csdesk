@@ -104,9 +104,20 @@ function connect() {
   // Admin can sit as general CS using their own id; dedicated CS use account id.
   const csId = auth.user.id
   const csName = auth.user.displayName || auth.user.username
-  desk.setCurrentCs(csId)
+  const groupId = auth.user.groupId || auth.user.skill || 'general'
+  const skill = auth.user.skill || groupId
+  desk.setCurrentCs(csId, groupId)
 
-  const url = `${config.wsUrl()}?role=cs&csId=${encodeURIComponent(csId)}&userId=${encodeURIComponent(csId)}&userName=${encodeURIComponent(csName)}`
+  // Refresh /me so server ensures cs_agents roster before assign/send.
+  void auth.refreshMe()
+
+  const url =
+    `${config.wsUrl()}?role=cs` +
+    `&csId=${encodeURIComponent(csId)}` +
+    `&userId=${encodeURIComponent(csId)}` +
+    `&userName=${encodeURIComponent(csName)}` +
+    `&groupId=${encodeURIComponent(groupId)}` +
+    `&skill=${encodeURIComponent(skill)}`
   sock = new ImSocket(url)
   desk.bindSocket(sock)
   sock.connect()

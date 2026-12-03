@@ -85,13 +85,24 @@ const filtered = computed(() => {
   return list
 })
 
-const onlineAgents = computed(() =>
-  desk.agents.filter((a) => a.online && a.id !== desk.currentCsId),
-)
+const onlineAgents = computed(() => desk.peerAgents)
 
 const canReply = computed(
-  () => desk.active?.stage === 'human' && desk.active.csId === desk.currentCsId,
+  () =>
+    !!desk.connected &&
+    desk.active?.stage === 'human' &&
+    desk.active.csId === desk.currentCsId,
 )
+
+const replyHint = computed(() => {
+  if (!desk.active || desk.active.stage === 'closed') return ''
+  if (!desk.connected) return '坐席通道未连接，请刷新页面'
+  if (desk.active.stage !== 'human') return '请先接入会话后再回复'
+  if (desk.active.csId !== desk.currentCsId) {
+    return `接入后才能回复（当前归属：${desk.active.csName || '无人'}）`
+  }
+  return ''
+})
 
 watch(
   () => desk.activeMessages.length,
@@ -136,10 +147,20 @@ function insertQuick(text: string) {
   showQuick.value = false
 }
 
-function take(sessionId: string) {
-  desk.assign(sessionId)
-  desk.openSession(sessionId)
-  notice.value = '已接入会话'
+async function take(sessionId: string) {
+  try {
+    await desk.assign(sessionId)
+    await desk.openSession(sessionId)
+    notice.value = '已接入会话'
+  } catch (e) {
+    notice.value = ''
+    errorBanner(e)
+  }
+}
+
+function errorBanner(e: unknown) {
+  const msg = e instanceof Error ? e.message : desk.lastError || '操作失败'
+  notice.value = msg
 }
 
 async function saveSummary() {
@@ -161,8 +182,12 @@ async function changeSkill(skill: string) {
 
 async function doTransfer() {
   if (!desk.active || !transferTo.value) return
-  await desk.transfer(desk.active.id, transferTo.value)
-  notice.value = '已发起转接'
+  try {
+    await desk.transfer(desk.active.id, transferTo.value)
+    notice.value = '已转接给同组坐席'
+  } catch (e) {
+    errorBanner(e)
+  }
 }
 
 async function searchKb() {
@@ -324,9 +349,8 @@ onMounted(() => {
           <div class="composer-tools">
             <button class="btn btn-ghost" type="button" @click="showQuick = !showQuick">常用语</button>
             <button class="btn btn-ghost" type="button" @click="showKb = !showKb">查知识库</button>
-            <span v-if="!canReply && desk.active.stage !== 'closed'" class="hint">
-              接入后才能回复（当前归属：{{ desk.active.csName || '无人' }}）
-            </span>
+            <span v-if="replyHint" class="hint">{{ replyHint }}</span>
+            <span v-if="desk.lastError" class="hint">{{ desk.lastError }}</span>
           </div>
 
           <div v-if="showQuick" class="quick">
@@ -384,16 +408,16 @@ onMounted(() => {
             <div class="kv"><span>消息数</span><strong>{{ desk.active.messageCount }}</strong></div>
             <div class="kv"><span>创建时间</span><strong>{{ formatTime(desk.active.createdAt) }}</strong></div>
             <label class="meta-label">
-              技能组
+              客服分组
               <select
                 class="field"
-                :value="desk.active.skill"
+                :value="desk.active.groupId || desk.active.skill"
                 @change="changeSkill(($event.target as HTMLSelectElement).value)"
               >
-                <option value="billing">账单</option>
-                <option value="product">产品</option>
-                <option value="technical">技术</option>
-                <option value="general">综合</option>
+                <option value="billing">账单组</option>
+                <option value="product">产品组</option>
+                <option value="technical">技术组</option>
+                <option value="general">综合组</option>
               </select>
             </label>
             <label class="meta-label">
@@ -405,14 +429,17 @@ onMounted(() => {
             </button>
 
             <label v-if="desk.active.stage === 'human'" class="meta-label">
-              转接给
+              转接给同组坐席
               <select v-model="transferTo" class="field">
-                <option value="">选择在线坐席</option>
+                <option value="">选择在线组员</option>
                 <option v-for="a in onlineAgents" :key="a.id" :value="a.id">
-                  {{ a.name }}（{{ skillLabel[a.skill] }} {{ a.load }}/{{ a.maxLoad }}）
+                  {{ a.name }}（{{ skillLabel[a.groupId || a.skill] || a.groupId }} {{ a.load }}/{{ a.maxLoad }}）
                 </option>
               </select>
             </label>
+            <p v-if="desk.active.stage === 'human' && !onlineAgents.length" class="hint">
+              当前分组暂无其他在线组员可转接
+            </p>
             <button
               v-if="desk.active.stage === 'human'"
               class="btn btn-ghost"
@@ -441,11 +468,11 @@ onMounted(() => {
         </button>
         <p v-if="!desk.queue.length" class="empty small">当前无排队</p>
 
-        <h3 class="mt">坐席</h3>
+        <h3 class="mt">本组坐席</h3>
         <div v-for="a in desk.agents" :key="a.id" class="agent" :class="{ me: a.id === desk.currentCsId }">
           <div>
             <strong>{{ a.name }}</strong>
-            <p>{{ skillLabel[a.skill] }} · 负载 {{ a.load }}/{{ a.maxLoad }}</p>
+            <p>{{ skillLabel[a.groupId || a.skill] || a.groupId }} · 负载 {{ a.load }}/{{ a.maxLoad }}</p>
           </div>
           <span class="chip" :class="{ ok: a.online }">{{ a.online ? '在线' : '离线' }}</span>
         </div>

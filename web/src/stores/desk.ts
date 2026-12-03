@@ -14,8 +14,10 @@ export const useDeskStore = defineStore('desk', {
     unread: {} as Record<string, number>,
     typingBySession: {} as Record<string, boolean>,
     currentCsId: (localStorage.getItem('csdesk_cs_id') || '') as string,
+    currentGroupId: (localStorage.getItem('csdesk_group_id') || 'general') as string,
     sock: null as ImSocket | null,
     connected: false,
+    lastError: '' as string,
   }),
   getters: {
     active(state) {
@@ -35,11 +37,23 @@ export const useDeskStore = defineStore('desk', {
     unreadTotal(state) {
       return Object.values(state.unread).reduce((a, b) => a + b, 0)
     },
+    peerAgents(state) {
+      return state.agents.filter(
+        (a) =>
+          a.id !== state.currentCsId &&
+          a.online &&
+          (a.groupId || a.skill) === state.currentGroupId,
+      )
+    },
   },
   actions: {
-    setCurrentCs(id: string) {
+    setCurrentCs(id: string, groupId?: string) {
       this.currentCsId = id
       localStorage.setItem('csdesk_cs_id', id)
+      if (groupId) {
+        this.currentGroupId = groupId
+        localStorage.setItem('csdesk_group_id', groupId)
+      }
     },
     bindSocket(sock: ImSocket) {
       this.sock = sock
@@ -75,24 +89,59 @@ export const useDeskStore = defineStore('desk', {
       else this.sessions.unshift(data.session)
     },
     sendChat(content: string) {
-      if (!this.activeId || !this.sock) return
-      this.sock.send({ type: 'chat', sessionId: this.activeId, content })
-      this.sock.send({ type: 'typing', sessionId: this.activeId })
+      if (!this.activeId || !this.sock || !this.connected) {
+        this.lastError = 'WebSocket 未连接，无法发送'
+        return
+      }
+      const text = content.trim()
+      if (!text) return
+      // Optimistic local bubble so the composer feels responsive.
+      const optimistic: ChatMessage = {
+        id: crypto.randomUUID(),
+        sessionId: this.activeId,
+        from: this.currentCsId,
+        fromRole: 'cs',
+        fromName: '我',
+        content: text,
+        ts: Date.now(),
+        source: 'human',
+      }
+      this.pushMessage(optimistic)
+      this.sock.send({ type: 'chat', sessionId: this.activeId, content: text })
     },
     sendTyping() {
-      if (!this.activeId || !this.sock) return
+      if (!this.activeId || !this.sock || !this.connected) return
       this.sock.send({ type: 'typing', sessionId: this.activeId })
     },
-    assign(sessionId: string, csId?: string) {
+    async assign(sessionId: string, csId?: string) {
       const id = csId || this.currentCsId
-      if (!id) return
-      this.sock?.send({ type: 'assign', sessionId, meta: { csId: id } })
+      if (!id) {
+        this.lastError = '未识别当前坐席'
+        throw new Error(this.lastError)
+      }
+      this.lastError = ''
+      try {
+        const sess = await api.assign(sessionId, id)
+        this.upsertSession(sess)
+        this.sock?.send({ type: 'assign', sessionId, meta: { csId: id } })
+        return sess
+      } catch (e) {
+        this.lastError = e instanceof Error ? e.message : '接入失败'
+        throw e
+      }
     },
     async transfer(sessionId: string, csId: string) {
-      await api.assign(sessionId, csId)
-      this.assign(sessionId, csId)
-      await this.refreshAll()
-      if (this.activeId === sessionId) await this.openSession(sessionId)
+      this.lastError = ''
+      try {
+        const sess = await api.assign(sessionId, csId)
+        this.upsertSession(sess)
+        this.sock?.send({ type: 'assign', sessionId, meta: { csId } })
+        await this.refreshAll()
+        if (this.activeId === sessionId) await this.openSession(sessionId)
+      } catch (e) {
+        this.lastError = e instanceof Error ? e.message : '转接失败'
+        throw e
+      }
     },
     async updateActiveMeta(body: { summary?: string; skill?: string; tags?: string[] }) {
       if (!this.activeId) return
@@ -105,13 +154,16 @@ export const useDeskStore = defineStore('desk', {
       await this.refreshAll()
       await this.openSession(this.activeId)
     },
-    takeNext() {
+    async takeNext() {
       const next = this.queue[0]
       if (!next) return
-      this.assign(next.id)
-      this.openSession(next.id)
+      await this.assign(next.id)
+      await this.openSession(next.id)
     },
     onEnvelope(env: Envelope) {
+      if (env.type === 'error' && env.content) {
+        this.lastError = env.content
+      }
       if (env.type === 'session' && env.meta) {
         if (Array.isArray(env.meta.sessions)) this.sessions = env.meta.sessions as Session[]
         if (Array.isArray(env.meta.queue)) this.queue = env.meta.queue as Session[]
@@ -163,15 +215,21 @@ export const useDeskStore = defineStore('desk', {
     pushMessage(msg: ChatMessage) {
       if (!msg.sessionId) return
       const list = this.messages[msg.sessionId] ? [...this.messages[msg.sessionId]] : []
-      const i = list.findIndex((m) => m.id === msg.id)
-      if (i >= 0) list[i] = msg
+      // Deduplicate optimistic local bubble vs server echo by content+role near same time.
+      const dup = list.findIndex(
+        (m) =>
+          m.id === msg.id ||
+          (m.fromRole === msg.fromRole &&
+            m.content === msg.content &&
+            Math.abs(m.ts - msg.ts) < 5000),
+      )
+      if (dup >= 0) list[dup] = { ...list[dup], ...msg, id: msg.id || list[dup].id }
       else list.push(msg)
       this.messages[msg.sessionId] = list
       this.lastPreview[msg.sessionId] = msg.content
       if (msg.sessionId !== this.activeId && msg.fromRole === 'user') {
         this.unread[msg.sessionId] = (this.unread[msg.sessionId] || 0) + 1
       }
-      // keep session updatedAt ordering
       const sess = this.sessions.find((s) => s.id === msg.sessionId)
       if (sess) {
         this.upsertSession({ ...sess, updatedAt: msg.ts, messageCount: list.length })

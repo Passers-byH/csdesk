@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log"
 	"sync"
 	"time"
@@ -29,6 +30,8 @@ type Client struct {
 	UserName string
 	Role     string // user | cs
 	CSID     string // when role=cs
+	GroupID  string // CS group
+	Skill    string
 	Sessions map[string]struct{}
 }
 
@@ -70,7 +73,24 @@ func (h *Hub) Register(c *Client) {
 	}
 	if c.Role == protocol.RoleCS {
 		h.byCS[c.CSID] = c.Conn.ID()
-		h.Store.SetCSOnline(c.CSID, true, c.Conn.ID())
+		skill := c.Skill
+		if skill == "" {
+			skill = "general"
+		}
+		groupID := store.NormalizeGroupID(c.GroupID)
+		if groupID == "general" {
+			groupID = store.NormalizeGroupID(skill)
+		}
+		maxLoad := 5
+		if existing, ok := h.Store.GetCS(c.CSID); ok && existing.MaxLoad > 0 {
+			maxLoad = existing.MaxLoad
+		}
+		_ = h.Store.EnsureCSAgent(store.CSAgent{
+			ID: c.CSID, Name: c.UserName, Skill: skill, GroupID: groupID, MaxLoad: maxLoad,
+		})
+		if _, ok := h.Store.SetCSOnline(c.CSID, true, c.Conn.ID()); !ok {
+			log.Printf("SetCSOnline failed for %s", c.CSID)
+		}
 	}
 	if h.Bus != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -322,6 +342,7 @@ func (h *Hub) handleJoin(c *Client, env protocol.Envelope) {
 				UserName:  c.UserName,
 				Stage:     protocol.StageAgent,
 				Skill:     "general",
+				GroupID:   "general",
 				CreatedAt: now,
 				UpdatedAt: now,
 				Tags:      []string{},
@@ -521,6 +542,10 @@ func (h *Hub) escalateSession(sessionID, skill, note string) {
 		s.Stage = protocol.StageQueued
 		if skill != "" {
 			s.Skill = skill
+			s.GroupID = store.NormalizeGroupID(skill)
+		}
+		if s.GroupID == "" {
+			s.GroupID = store.NormalizeGroupID(s.Skill)
 		}
 		if note != "" {
 			s.Summary = agent.Summarize([]string{note})
@@ -566,11 +591,17 @@ func (h *Hub) tryAutoAssign(sessionID string) {
 	if !ok || sess.Stage != protocol.StageQueued {
 		return
 	}
-	cs, ok := h.Store.PickCS(sess.Skill)
+	group := sess.GroupID
+	if group == "" {
+		group = sess.Skill
+	}
+	cs, ok := h.Store.PickCS(group)
 	if !ok {
 		return
 	}
-	h.assignToCS(sessionID, cs.ID)
+	if err := h.assignToCS(sessionID, cs.ID); err != nil {
+		log.Printf("auto-assign %s: %v", sessionID, err)
+	}
 }
 
 func (h *Hub) handleAssign(c *Client, env protocol.Envelope) {
@@ -584,26 +615,60 @@ func (h *Hub) handleAssign(c *Client, env protocol.Envelope) {
 			csID = id
 		}
 	}
-	h.assignToCS(sessionID, csID)
+	if err := h.assignToCS(sessionID, csID); err != nil {
+		h.sendToConn(c.Conn.ID(), protocol.Envelope{
+			ID: uuid.NewString(), Type: protocol.TypeError, SessionID: sessionID,
+			Content: err.Error(), Ts: time.Now().UnixMilli(),
+		})
+	}
 }
 
-func (h *Hub) assignToCS(sessionID, csID string) {
+func (h *Hub) assignToCS(sessionID, csID string) error {
 	cs, ok := h.Store.GetCS(csID)
-	if !ok || !cs.Online {
-		return
+	if !ok {
+		return fmt.Errorf("坐席不存在，请重新登录后再接入")
+	}
+	if !cs.Online {
+		return fmt.Errorf("坐席未在线，请确认接待台 WebSocket 已连接")
 	}
 	prev, _ := h.Store.GetSession(sessionID)
-	prevCSID := ""
-	if prev != nil {
-		prevCSID = prev.CSID
+	if prev == nil {
+		return fmt.Errorf("会话不存在")
+	}
+	prevCSID := prev.CSID
+	// Transfer / assign must stay inside the same CS group (除非目标就是当前会话组).
+	sessGroup := store.NormalizeGroupID(prev.GroupID)
+	if sessGroup == "general" {
+		sessGroup = store.NormalizeGroupID(prev.Skill)
+	}
+	if prevCSID != "" && prevCSID != csID {
+		if from, ok := h.Store.GetCS(prevCSID); ok && !store.SameGroup(from.GroupID, cs.GroupID) {
+			return fmt.Errorf("只能转接给同组坐席")
+		}
+	}
+	if prev.Stage == protocol.StageQueued || prev.Stage == protocol.StageAgent || prev.Stage == protocol.StageHuman {
+		if !store.SameGroup(cs.GroupID, sessGroup) && prev.Stage != protocol.StageAgent {
+			// Allow taking queued/human only within group; brand-new agent-stage take adopts CS group.
+			if prev.Stage == protocol.StageQueued || prev.Stage == protocol.StageHuman {
+				return fmt.Errorf("只能接待本分组（%s）的会话", cs.GroupID)
+			}
+		}
 	}
 	sess, ok := h.Store.UpdateSession(sessionID, func(s *store.Session) {
 		s.Stage = protocol.StageHuman
 		s.CSID = csID
 		s.CSName = cs.Name
+		if prev.Stage == protocol.StageAgent || s.GroupID == "" {
+			s.GroupID = store.NormalizeGroupID(cs.GroupID)
+			if s.Skill == "" || s.Skill == "general" {
+				s.Skill = s.GroupID
+			}
+		} else {
+			s.GroupID = store.NormalizeGroupID(s.GroupID)
+		}
 	})
 	if !ok {
-		return
+		return fmt.Errorf("更新会话失败")
 	}
 	if err := h.Store.RemoveFromQueue(sessionID); err != nil {
 		log.Printf("RemoveFromQueue: %v", err)
@@ -651,6 +716,7 @@ func (h *Hub) assignToCS(sessionID, csID string) {
 		Meta:    map[string]any{"session": sess, "queue": h.queueSnapshot()},
 		Ts:      time.Now().UnixMilli(),
 	})
+	return nil
 }
 
 func (h *Hub) handleTyping(c *Client, env protocol.Envelope) {
@@ -692,8 +758,7 @@ func (h *Hub) broadcastCSPresence() {
 
 // ManualAssign is used by REST API.
 func (h *Hub) ManualAssign(sessionID, csID string) error {
-	h.assignToCS(sessionID, csID)
-	return nil
+	return h.assignToCS(sessionID, csID)
 }
 
 // CloseSession closes a session.
