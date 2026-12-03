@@ -2,16 +2,17 @@ import { config } from './config'
 import type {
   AppUser,
   AuthResponse,
+  AppRole,
   CSAgent,
   CSGroup,
   EmbedStatus,
+  ChatMessage,
   KnowledgeDoc,
   LLMSettings,
   LLMSettingsResponse,
   RagHit,
   ReindexResult,
   Session,
-  ChatMessage,
 } from './types'
 
 function authHeader(): HeadersInit {
@@ -84,8 +85,21 @@ export const api = {
     }),
   close: (sessionId: string) =>
     req<Session>(`/api/sessions/${sessionId}/close`, { method: 'POST' }),
+  sendMessage: (sessionId: string, content: string) =>
+    req<ChatMessage>(`/api/sessions/${sessionId}/messages`, {
+      method: 'POST',
+      body: JSON.stringify({ content }),
+    }),
   cs: () => req<CSAgent[]>('/api/cs'),
   csGroups: () => req<CSGroup[]>('/api/cs/groups'),
+  createCSGroup: (payload: { id: string; name: string }) =>
+    req<CSGroup>('/api/cs/groups', { method: 'POST', body: JSON.stringify(payload) }),
+  roles: () => req<AppRole[]>('/api/roles'),
+  createRole: (payload: Partial<AppRole> & { code: string; name: string }) =>
+    req<AppRole>('/api/roles', { method: 'POST', body: JSON.stringify(payload) }),
+  updateRole: (id: string, payload: Partial<AppRole>) =>
+    req<AppRole>(`/api/roles/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),
+  deleteRole: (id: string) => req<{ ok: boolean }>(`/api/roles/${id}`, { method: 'DELETE' }),
   queue: () => req<Session[]>('/api/queue'),
   kbList: () => req<KnowledgeDoc[]>('/api/kb'),
   kbCreate: (doc: Partial<KnowledgeDoc>) =>

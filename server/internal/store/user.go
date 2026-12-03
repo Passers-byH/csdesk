@@ -22,6 +22,7 @@ type AppUser struct {
 	PasswordHash string `json:"-"`
 	DisplayName  string `json:"displayName"`
 	Role         string `json:"role"`
+	RoleID       string `json:"roleId"`
 	Skill        string `json:"skill"`
 	GroupID      string `json:"groupId"`
 	Phone        string `json:"phone"`
@@ -46,7 +47,7 @@ func scanUser(row interface{ Scan(dest ...any) error }) (*AppUser, error) {
 	var user AppUser
 	err := row.Scan(
 		&user.ID, &user.Username, &user.PasswordHash, &user.DisplayName,
-		&user.Role, &user.Skill, &user.GroupID, &user.Phone, &user.Enabled, &user.CreatedAt, &user.UpdatedAt,
+		&user.Role, &user.RoleID, &user.Skill, &user.GroupID, &user.Phone, &user.Enabled, &user.CreatedAt, &user.UpdatedAt,
 	)
 	if err != nil {
 		return nil, err
@@ -59,7 +60,9 @@ func scanUser(row interface{ Scan(dest ...any) error }) (*AppUser, error) {
 }
 
 const userSelectCols = `
-	id, username, password_hash, display_name, role, skill,
+	id, username, password_hash, display_name, role,
+	COALESCE(NULLIF(role_id,''), ''),
+	skill,
 	COALESCE(NULLIF(group_id,''), NULLIF(skill,''), 'general'),
 	phone, enabled, created_at, updated_at`
 
@@ -83,9 +86,9 @@ func (u *UserStore) Create(user AppUser) (*AppUser, error) {
 		user.GroupID = NormalizeGroupID(user.Skill)
 	}
 	_, err := u.pool.Exec(ctx, `
-		INSERT INTO users (id, username, password_hash, display_name, role, skill, group_id, phone, enabled, created_at, updated_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
-	`, user.ID, user.Username, user.PasswordHash, user.DisplayName, user.Role, user.Skill, user.GroupID, user.Phone, user.Enabled, user.CreatedAt, user.UpdatedAt)
+		INSERT INTO users (id, username, password_hash, display_name, role, role_id, skill, group_id, phone, enabled, created_at, updated_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+	`, user.ID, user.Username, user.PasswordHash, user.DisplayName, user.Role, user.RoleID, user.Skill, user.GroupID, user.Phone, user.Enabled, user.CreatedAt, user.UpdatedAt)
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
@@ -177,9 +180,9 @@ func (u *UserStore) Update(id string, fn func(*AppUser)) (*AppUser, error) {
 	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE users SET
-			password_hash=$2, display_name=$3, role=$4, skill=$5, group_id=$6, phone=$7, enabled=$8, updated_at=$9
+			password_hash=$2, display_name=$3, role=$4, role_id=$5, skill=$6, group_id=$7, phone=$8, enabled=$9, updated_at=$10
 		WHERE id=$1
-	`, user.ID, user.PasswordHash, user.DisplayName, user.Role, user.Skill, user.GroupID, user.Phone, user.Enabled, user.UpdatedAt); err != nil {
+	`, user.ID, user.PasswordHash, user.DisplayName, user.Role, user.RoleID, user.Skill, user.GroupID, user.Phone, user.Enabled, user.UpdatedAt); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {

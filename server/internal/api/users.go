@@ -31,6 +31,7 @@ func (s *Server) handleUsers(w http.ResponseWriter, r *http.Request) {
 			Password    string `json:"password"`
 			DisplayName string `json:"displayName"`
 			Role        string `json:"role"`
+			RoleID      string `json:"roleId"`
 			Skill       string `json:"skill"`
 			GroupID     string `json:"groupId"`
 			Phone       string `json:"phone"`
@@ -72,12 +73,20 @@ func (s *Server) handleUsers(w http.ResponseWriter, r *http.Request) {
 		}
 		skill := defaultSkill(body.Skill)
 		groupID := store.NormalizeGroupID(body.GroupID)
+		roleID := strings.TrimSpace(body.RoleID)
+		if roleID != "" && s.Roles != nil {
+			if ar, err := s.Roles.Get(roleID); err == nil {
+				role = ar.BaseRole
+				groupID = store.NormalizeGroupID(ar.GroupID)
+				skill = groupID
+			}
+		}
 		if groupID == "general" {
 			groupID = store.NormalizeGroupID(skill)
 		}
 		user, err := s.Users.Create(store.AppUser{
 			ID: id, Username: body.Username, PasswordHash: hash,
-			DisplayName: name, Role: role, Skill: skill, GroupID: groupID,
+			DisplayName: name, Role: role, RoleID: roleID, Skill: skill, GroupID: groupID,
 			Phone: strings.TrimSpace(body.Phone), Enabled: enabled,
 		})
 		if err == store.ErrUserExists {
@@ -116,6 +125,7 @@ func (s *Server) handleUserItem(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			DisplayName *string `json:"displayName"`
 			Role        *string `json:"role"`
+			RoleID      *string `json:"roleId"`
 			Skill       *string `json:"skill"`
 			GroupID     *string `json:"groupId"`
 			Phone       *string `json:"phone"`
@@ -136,9 +146,19 @@ func (s *Server) handleUserItem(w http.ResponseWriter, r *http.Request) {
 					u.Role = role
 				}
 			}
+			if body.RoleID != nil {
+				u.RoleID = strings.TrimSpace(*body.RoleID)
+				if u.RoleID != "" && s.Roles != nil {
+					if ar, err := s.Roles.Get(u.RoleID); err == nil {
+						u.Role = ar.BaseRole
+						u.GroupID = store.NormalizeGroupID(ar.GroupID)
+						u.Skill = u.GroupID
+					}
+				}
+			}
 			if body.Skill != nil {
 				u.Skill = defaultSkill(*body.Skill)
-				if body.GroupID == nil {
+				if body.GroupID == nil && body.RoleID == nil {
 					u.GroupID = store.NormalizeGroupID(u.Skill)
 				}
 			}

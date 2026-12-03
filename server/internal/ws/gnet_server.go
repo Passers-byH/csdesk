@@ -145,7 +145,7 @@ func (s *GnetServer) upgrade(ctx *gnetConn, data []byte) ([]byte, error) {
 	if len(parts) >= 2 {
 		path = parts[1]
 	}
-	role, userID, userName, csID, groupID, skill := parseQuery(path)
+	role, userID, userName, csID, groupID, skill, isAdmin := parseQuery(path)
 
 	accept := computeAccept(key)
 	resp := "HTTP/1.1 101 Switching Protocols\r\n" +
@@ -184,6 +184,7 @@ func (s *GnetServer) upgrade(ctx *gnetConn, data []byte) ([]byte, error) {
 		CSID:     ctx.csID,
 		GroupID:  groupID,
 		Skill:    skill,
+		IsAdmin:  isAdmin,
 		Sessions: map[string]struct{}{},
 	}
 	s.hub.Register(client)
@@ -244,7 +245,7 @@ func computeAccept(key string) string {
 	return base64.StdEncoding.EncodeToString(h.Sum(nil))
 }
 
-func parseQuery(path string) (role, userID, userName, csID, groupID, skill string) {
+func parseQuery(path string) (role, userID, userName, csID, groupID, skill string, isAdmin bool) {
 	role = protocol.RoleUser
 	qIdx := strings.IndexByte(path, '?')
 	if qIdx < 0 {
@@ -270,6 +271,8 @@ func parseQuery(path string) (role, userID, userName, csID, groupID, skill strin
 			groupID = v
 		case "skill":
 			skill = v
+		case "isAdmin":
+			isAdmin = v == "1" || strings.EqualFold(v, "true")
 		}
 	}
 	return

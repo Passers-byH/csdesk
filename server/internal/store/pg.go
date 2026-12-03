@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"log"
+	"strings"
 	"sync"
 	"time"
 
@@ -94,6 +96,29 @@ func (s *PGStore) ListGroups() []CSGroup {
 		out = append(out, g)
 	}
 	return out
+}
+
+func (s *PGStore) CreateGroup(id, name string) (*CSGroup, error) {
+	id = NormalizeGroupID(id)
+	name = strings.TrimSpace(name)
+	if name == "" {
+		name = id
+	}
+	if id == "" || id == "general" && name == "" {
+		return nil, fmt.Errorf("分组 id 无效")
+	}
+	ctx, cancel := s.ctx()
+	defer cancel()
+	now := time.Now().UnixMilli()
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO cs_groups (id, name, sort_order, created_at)
+		VALUES ($1,$2,100,$3)
+		ON CONFLICT (id) DO UPDATE SET name=EXCLUDED.name
+	`, id, name, now)
+	if err != nil {
+		return nil, err
+	}
+	return &CSGroup{ID: id, Name: name, SortOrder: 100}, nil
 }
 
 func (s *PGStore) SeedCS() error {

@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { api } from '../../lib/api'
-import type { AccountRole, AppUser } from '../../lib/types'
+import type { AccountRole, AppRole, AppUser, CSGroup } from '../../lib/types'
 
 const users = ref<AppUser[]>([])
+const roles = ref<AppRole[]>([])
+const groups = ref<CSGroup[]>([])
 const loading = ref(false)
 const error = ref('')
 const notice = ref('')
@@ -16,6 +18,7 @@ const form = ref({
   password: '',
   displayName: '',
   role: 'user' as AccountRole,
+  roleId: '',
   skill: 'general',
   groupId: 'general',
   phone: '',
@@ -27,12 +30,21 @@ const roleLabel: Record<AccountRole, string> = {
   cs: '客服',
   admin: '管理员',
 }
-const skillLabel: Record<string, string> = {
-  billing: '账单组',
-  product: '产品组',
-  technical: '技术组',
-  general: '综合组',
+
+const roleName = (id?: string, fallback?: AccountRole) => {
+  if (id) {
+    const hit = roles.value.find((r) => r.id === id)
+    if (hit) return hit.name
+  }
+  return fallback ? roleLabel[fallback] : '—'
 }
+
+const groupName = (id?: string) => {
+  if (!id) return ''
+  return groups.value.find((g) => g.id === id)?.name || id
+}
+
+const csRoles = computed(() => roles.value.filter((r) => r.enabled && (r.baseRole === 'cs' || r.baseRole === 'admin')))
 
 const filtered = computed(() => {
   let list = users.value
@@ -53,11 +65,25 @@ async function load() {
   loading.value = true
   error.value = ''
   try {
-    users.value = await api.users()
+    const [u, r, g] = await Promise.all([api.users(), api.roles(), api.csGroups()])
+    users.value = u
+    roles.value = r
+    groups.value = g
   } catch (e) {
     error.value = e instanceof Error ? e.message : '加载失败'
   } finally {
     loading.value = false
+  }
+}
+
+function applyRoleId(roleId: string) {
+  form.value.roleId = roleId
+  const hit = roles.value.find((r) => r.id === roleId)
+  if (!hit) return
+  form.value.role = hit.baseRole
+  if (hit.baseRole === 'cs' || hit.baseRole === 'admin') {
+    form.value.groupId = hit.groupId || 'general'
+    form.value.skill = form.value.groupId
   }
 }
 
@@ -68,6 +94,7 @@ function reset() {
     password: '',
     displayName: '',
     role: 'user',
+    roleId: '',
     skill: 'general',
     groupId: 'general',
     phone: '',
@@ -82,6 +109,7 @@ function edit(u: AppUser) {
     password: '',
     displayName: u.displayName,
     role: u.role,
+    roleId: u.roleId || '',
     skill: u.skill || u.groupId || 'general',
     groupId: u.groupId || u.skill || 'general',
     phone: u.phone || '',
@@ -93,14 +121,19 @@ async function save() {
   error.value = ''
   notice.value = ''
   try {
+    if (form.value.roleId) applyRoleId(form.value.roleId)
+    const payload = {
+      displayName: form.value.displayName,
+      role: form.value.role,
+      roleId: form.value.roleId,
+      skill: form.value.groupId || form.value.skill,
+      groupId: form.value.groupId || form.value.skill,
+      phone: form.value.phone,
+      enabled: form.value.enabled,
+    }
     if (form.value.id) {
       await api.updateUser(form.value.id, {
-        displayName: form.value.displayName,
-        role: form.value.role,
-        skill: form.value.groupId || form.value.skill,
-        groupId: form.value.groupId || form.value.skill,
-        phone: form.value.phone,
-        enabled: form.value.enabled,
+        ...payload,
         ...(form.value.password ? { password: form.value.password } : {}),
       })
       notice.value = '用户已更新'
@@ -112,12 +145,7 @@ async function save() {
       await api.createUser({
         username: form.value.username,
         password: form.value.password,
-        displayName: form.value.displayName,
-        role: form.value.role,
-        skill: form.value.groupId || form.value.skill,
-        groupId: form.value.groupId || form.value.skill,
-        phone: form.value.phone,
-        enabled: form.value.enabled,
+        ...payload,
       })
       notice.value = '用户已创建'
     }
@@ -157,7 +185,7 @@ onMounted(load)
     <header class="head">
       <div>
         <h2>用户管理</h2>
-        <p>管理系统管理员、客服坐席与普通用户账号。</p>
+        <p>管理系统管理员、客服坐席与普通用户账号。可绑定自定义角色。</p>
       </div>
       <button class="btn btn-ghost" type="button" @click="load">刷新</button>
     </header>
@@ -216,8 +244,21 @@ onMounted(load)
             <input v-model="form.displayName" class="field" />
           </label>
           <label>
-            角色
-            <select v-model="form.role" class="field">
+            自定义角色
+            <select
+              class="field"
+              :value="form.roleId"
+              @change="applyRoleId(($event.target as HTMLSelectElement).value)"
+            >
+              <option value="">不指定（使用基础角色）</option>
+              <option v-for="r in roles" :key="r.id" :value="r.id">
+                {{ r.name }} · {{ roleLabel[r.baseRole] }}
+              </option>
+            </select>
+          </label>
+          <label>
+            基础角色
+            <select v-model="form.role" class="field" :disabled="Boolean(form.roleId)">
               <option value="user">用户</option>
               <option value="cs">客服</option>
               <option value="admin">管理员</option>
@@ -228,12 +269,17 @@ onMounted(load)
             <select
               v-model="form.groupId"
               class="field"
+              :disabled="Boolean(form.roleId)"
               @change="form.skill = form.groupId"
             >
-              <option value="billing">账单组</option>
-              <option value="product">产品组</option>
-              <option value="technical">技术组</option>
-              <option value="general">综合组</option>
+              <option v-for="g in groups" :key="g.id" :value="g.id">{{ g.name }}</option>
+              <option
+                v-for="r in csRoles.filter((x) => !groups.some((g) => g.id === x.groupId))"
+                :key="'role-' + r.id"
+                :value="r.groupId"
+              >
+                {{ r.name }}（{{ r.groupId }}）
+              </option>
             </select>
           </label>
           <label>
@@ -264,9 +310,9 @@ onMounted(load)
             </span>
           </div>
           <p>
-            {{ roleLabel[u.role] }}
+            {{ roleName(u.roleId, u.role) }}
             <template v-if="u.role === 'cs' || u.role === 'admin'">
-              · {{ skillLabel[u.groupId || u.skill] || u.groupId || u.skill }}
+              · {{ groupName(u.groupId || u.skill) }}
             </template>
             <template v-if="u.phone"> · {{ u.phone }}</template>
             · {{ formatTime(u.createdAt) }}
@@ -337,20 +383,26 @@ onMounted(load)
 
 .grid {
   display: grid;
-  grid-template-columns: 340px 1fr;
-  gap: 0.85rem;
+  grid-template-columns: minmax(280px, 360px) 1fr;
+  gap: 1rem;
+}
+
+@media (max-width: 960px) {
+  .grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 .panel {
-  background: rgba(255, 250, 243, 0.7);
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  padding: 0.95rem;
+  background: rgba(255, 255, 255, 0.72);
+  border: 1px solid rgba(11, 61, 74, 0.08);
+  border-radius: 16px;
+  padding: 1rem 1.1rem;
 }
 
 .panel h3 {
   margin: 0 0 0.85rem;
-  color: var(--ink);
+  font-size: 1rem;
 }
 
 .form {
@@ -360,30 +412,44 @@ onMounted(load)
 
 .form label {
   display: grid;
-  gap: 0.35rem;
-  font-size: 0.9rem;
+  gap: 0.3rem;
+  font-size: 0.86rem;
+  color: var(--muted);
+}
+
+.field {
+  width: 100%;
+  border: 1px solid rgba(11, 61, 74, 0.14);
+  border-radius: 10px;
+  padding: 0.55rem 0.7rem;
+  background: #fff;
+  color: var(--ink);
 }
 
 .check {
   display: flex !important;
   align-items: center;
   gap: 0.45rem;
+  grid-template-columns: none !important;
 }
 
 .actions {
   display: flex;
-  gap: 0.45rem;
   flex-wrap: wrap;
+  gap: 0.45rem;
 }
 
 .list {
-  max-height: calc(100dvh - 220px);
-  overflow: auto;
+  display: grid;
+  gap: 0.7rem;
+  align-content: start;
 }
 
 .row-card {
-  padding: 0.8rem 0;
-  border-bottom: 1px solid var(--line);
+  padding: 0.8rem 0.85rem;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.9);
+  border: 1px solid rgba(11, 61, 74, 0.06);
 }
 
 .top {
@@ -394,25 +460,36 @@ onMounted(load)
 }
 
 .uname {
-  margin-left: 0.4rem;
+  margin-left: 0.45rem;
   color: var(--muted);
   font-size: 0.85rem;
 }
 
 .row-card p {
-  margin: 0.4rem 0 0.55rem;
+  margin: 0.35rem 0 0.55rem;
   color: var(--muted);
-  font-size: 0.88rem;
+  font-size: 0.86rem;
+}
+
+.chip {
+  font-size: 0.75rem;
+  padding: 0.15rem 0.5rem;
+  border-radius: 999px;
+  background: rgba(11, 61, 74, 0.08);
+}
+
+.chip.ok {
+  color: var(--ok);
+  background: rgba(46, 125, 50, 0.12);
+}
+
+.chip.warn {
+  color: var(--danger);
+  background: rgba(180, 35, 24, 0.1);
 }
 
 .empty {
+  margin: 0;
   color: var(--muted);
-  text-align: center;
-}
-
-@media (max-width: 960px) {
-  .grid {
-    grid-template-columns: 1fr;
-  }
 }
 </style>

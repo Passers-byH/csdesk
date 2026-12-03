@@ -15,6 +15,7 @@ export const useDeskStore = defineStore('desk', {
     typingBySession: {} as Record<string, boolean>,
     currentCsId: (localStorage.getItem('csdesk_cs_id') || '') as string,
     currentGroupId: (localStorage.getItem('csdesk_group_id') || 'general') as string,
+    isAdminViewer: false,
     sock: null as ImSocket | null,
     connected: false,
     lastError: '' as string,
@@ -37,23 +38,32 @@ export const useDeskStore = defineStore('desk', {
     unreadTotal(state) {
       return Object.values(state.unread).reduce((a, b) => a + b, 0)
     },
+    visibleAgents(state) {
+      if (state.isAdminViewer) return state.agents
+      return state.agents.filter((a) => (a.groupId || a.skill) === state.currentGroupId)
+    },
     peerAgents(state) {
       return state.agents.filter(
         (a) =>
           a.id !== state.currentCsId &&
           a.online &&
-          (a.groupId || a.skill) === state.currentGroupId,
+          (state.isAdminViewer || (a.groupId || a.skill) === state.currentGroupId),
       )
     },
   },
   actions: {
-    setCurrentCs(id: string, groupId?: string) {
+    setCurrentCs(id: string, groupId?: string, isAdmin = false) {
       this.currentCsId = id
+      this.isAdminViewer = isAdmin
       localStorage.setItem('csdesk_cs_id', id)
       if (groupId) {
         this.currentGroupId = groupId
         localStorage.setItem('csdesk_group_id', groupId)
       }
+    },
+    scopeAgents(agents: CSAgent[]) {
+      if (this.isAdminViewer) return agents
+      return agents.filter((a) => (a.groupId || a.skill) === this.currentGroupId)
     },
     bindSocket(sock: ImSocket) {
       this.sock = sock
@@ -67,7 +77,7 @@ export const useDeskStore = defineStore('desk', {
       ])
       this.sessions = sessions.sort((a, b) => b.updatedAt - a.updatedAt)
       this.queue = queue
-      this.agents = agents
+      this.agents = this.scopeAgents(agents)
       for (const s of sessions) {
         if (!this.messages[s.id]) continue
         const msgs = this.messages[s.id]
@@ -88,13 +98,14 @@ export const useDeskStore = defineStore('desk', {
       if (idx >= 0) this.sessions[idx] = data.session
       else this.sessions.unshift(data.session)
     },
-    sendChat(content: string) {
-      if (!this.activeId || !this.sock || !this.connected) {
-        this.lastError = 'WebSocket 未连接，无法发送'
+    async sendChat(content: string) {
+      if (!this.activeId) {
+        this.lastError = '未选择会话'
         return
       }
       const text = content.trim()
       if (!text) return
+      this.lastError = ''
       // Optimistic local bubble so the composer feels responsive.
       const optimistic: ChatMessage = {
         id: crypto.randomUUID(),
@@ -107,7 +118,19 @@ export const useDeskStore = defineStore('desk', {
         source: 'human',
       }
       this.pushMessage(optimistic)
-      this.sock.send({ type: 'chat', sessionId: this.activeId, content: text })
+      // Prefer HTTP so reply works even when WS is down (published single-port).
+      try {
+        const msg = await api.sendMessage(this.activeId, text)
+        this.pushMessage(msg)
+      } catch (e) {
+        // Fallback to WS frame if available.
+        if (this.sock && this.connected) {
+          this.sock.send({ type: 'chat', sessionId: this.activeId, content: text })
+          return
+        }
+        this.lastError = e instanceof Error ? e.message : '发送失败'
+        throw e
+      }
     },
     sendTyping() {
       if (!this.activeId || !this.sock || !this.connected) return
@@ -167,10 +190,10 @@ export const useDeskStore = defineStore('desk', {
       if (env.type === 'session' && env.meta) {
         if (Array.isArray(env.meta.sessions)) this.sessions = env.meta.sessions as Session[]
         if (Array.isArray(env.meta.queue)) this.queue = env.meta.queue as Session[]
-        if (Array.isArray(env.meta.agents)) this.agents = env.meta.agents as CSAgent[]
+        if (Array.isArray(env.meta.agents)) this.agents = this.scopeAgents(env.meta.agents as CSAgent[])
       }
       if (env.type === 'presence' && env.meta) {
-        if (Array.isArray(env.meta.agents)) this.agents = env.meta.agents as CSAgent[]
+        if (Array.isArray(env.meta.agents)) this.agents = this.scopeAgents(env.meta.agents as CSAgent[])
         if (Array.isArray(env.meta.queue)) this.queue = env.meta.queue as Session[]
       }
       if (env.type === 'escalate' && env.meta?.session) {

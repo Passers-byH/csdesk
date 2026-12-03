@@ -136,12 +136,23 @@ export interface AppUser {
   username: string
   displayName: string
   role: AccountRole
+  roleId?: string
   skill: string
   groupId?: string
   phone: string
   enabled: boolean
   createdAt: number
   updatedAt: number
+}
+
+export interface AppRole {
+  id: string
+  code: string
+  name: string
+  baseRole: AccountRole
+  groupId: string
+  enabled: boolean
+  createdAt: number
 }
 
 export interface AuthResponse {

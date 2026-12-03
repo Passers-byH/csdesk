@@ -14,6 +14,7 @@ type publicUser struct {
 	Username    string `json:"username"`
 	DisplayName string `json:"displayName"`
 	Role        string `json:"role"`
+	RoleID      string `json:"roleId"`
 	Skill       string `json:"skill"`
 	GroupID     string `json:"groupId"`
 	Phone       string `json:"phone"`
@@ -29,7 +30,7 @@ func toPublic(u *store.AppUser) publicUser {
 	}
 	return publicUser{
 		ID: u.ID, Username: u.Username, DisplayName: u.DisplayName,
-		Role: u.Role, Skill: u.Skill, GroupID: groupID, Phone: u.Phone, Enabled: u.Enabled,
+		Role: u.Role, RoleID: u.RoleID, Skill: u.Skill, GroupID: groupID, Phone: u.Phone, Enabled: u.Enabled,
 		CreatedAt: u.CreatedAt, UpdatedAt: u.UpdatedAt,
 	}
 }

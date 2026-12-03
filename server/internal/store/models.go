@@ -83,6 +83,7 @@ type Store interface {
 	ListCS() []CSAgent
 	ListCSByGroup(groupID string) []CSAgent
 	ListGroups() []CSGroup
+	CreateGroup(id, name string) (*CSGroup, error)
 	PickCS(skill string) (*CSAgent, bool)
 	IncCSLoad(id string, delta int) error
 	UpdateSession(id string, fn func(*Session)) (*Session, bool)

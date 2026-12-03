@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"strings"
 	"sync"
 	"time"
 
@@ -32,6 +33,7 @@ type Client struct {
 	CSID     string // when role=cs
 	GroupID  string // CS group
 	Skill    string
+	IsAdmin  bool // account role admin — sees all groups
 	Sessions map[string]struct{}
 }
 
@@ -382,21 +384,88 @@ func (h *Hub) handleJoin(c *Client, env protocol.Envelope) {
 
 	if c.Role == protocol.RoleCS {
 		h.broadcastCSPresence()
+		sessions, queue, agents := h.deskSnapshotFor(c)
 		h.sendToConn(c.Conn.ID(), protocol.Envelope{
 			ID: uuid.NewString(), Type: protocol.TypeSession,
 			Content: "cs_online",
 			Meta: map[string]any{
-				"queue":    h.queueSnapshot(),
-				"sessions": h.Store.ListSessions(),
-				"agents":   h.Store.ListCS(),
+				"queue":    queue,
+				"sessions": sessions,
+				"agents":   agents,
 			},
 			Ts: time.Now().UnixMilli(),
 		})
 		// Drain compatible queued sessions now that a seat is online.
-		for _, q := range h.queueSnapshot() {
+		for _, q := range queue {
 			h.tryAutoAssign(q.ID)
 		}
 	}
+}
+
+// deskSnapshotFor scopes sessions/queue/agents: admin sees all, CS only own group.
+func (h *Hub) deskSnapshotFor(c *Client) (sessions, queue []store.Session, agents []store.CSAgent) {
+	groupID := store.NormalizeGroupID(c.GroupID)
+	if groupID == "general" && c.Skill != "" {
+		groupID = store.NormalizeGroupID(c.Skill)
+	}
+	allSessions := h.Store.ListSessions()
+	allAgents := h.Store.ListCS()
+	if c.IsAdmin {
+		return allSessions, h.queueSnapshot(), allAgents
+	}
+	sessions = make([]store.Session, 0)
+	for _, s := range allSessions {
+		if store.SessionVisibleToGroup(s, groupID, c.CSID) {
+			sessions = append(sessions, s)
+		}
+	}
+	queue = make([]store.Session, 0)
+	for _, s := range h.queueSnapshot() {
+		if store.SessionVisibleToGroup(s, groupID, c.CSID) {
+			queue = append(queue, s)
+		}
+	}
+	agents = h.Store.ListCSByGroup(groupID)
+	return sessions, queue, agents
+}
+
+// PostCSChat lets the HTTP API send a seat reply without a live WS frame.
+func (h *Hub) PostCSChat(csID, csName, sessionID, content string) (*store.ChatMessage, error) {
+	content = strings.TrimSpace(content)
+	if content == "" || sessionID == "" || csID == "" {
+		return nil, fmt.Errorf("参数不完整")
+	}
+	sess, ok := h.Store.GetSession(sessionID)
+	if !ok {
+		return nil, fmt.Errorf("会话不存在")
+	}
+	if sess.Stage != protocol.StageHuman {
+		return nil, fmt.Errorf("请先接入会话后再回复")
+	}
+	if sess.CSID != csID {
+		return nil, fmt.Errorf("仅当前接待坐席可回复该会话")
+	}
+	now := time.Now().UnixMilli()
+	msg := store.ChatMessage{
+		ID: uuid.NewString(), SessionID: sessionID,
+		From: csID, FromRole: protocol.RoleCS, FromName: csName,
+		Content: content, Ts: now, Source: "human",
+	}
+	if err := h.Store.AppendMessage(msg); err != nil {
+		return nil, err
+	}
+	out := protocol.Envelope{
+		ID: msg.ID, Type: protocol.TypeChat, SessionID: sess.ID,
+		From: msg.From, FromRole: msg.FromRole, FromName: msg.FromName,
+		Content: msg.Content, Ts: msg.Ts,
+	}
+	h.routeToUser(sess.UserID, out)
+	h.routeToCS(sess.CSID, out)
+	h.routeBroadcastCS(protocol.Envelope{
+		ID: uuid.NewString(), Type: protocol.TypeAck, SessionID: sess.ID,
+		Content: "message", Meta: map[string]any{"message": msg, "session": sess}, Ts: now,
+	})
+	return &msg, nil
 }
 
 func (h *Hub) handleChat(c *Client, env protocol.Envelope) {
@@ -419,6 +488,14 @@ func (h *Hub) handleChat(c *Client, env protocol.Envelope) {
 		msg.FromRole = protocol.RoleUser
 	}
 	if c.Role == protocol.RoleCS {
+		if sess.Stage != protocol.StageHuman {
+			h.sendToConn(c.Conn.ID(), protocol.New(protocol.TypeError, "请先接入会话后再回复"))
+			return
+		}
+		if sess.CSID != "" && sess.CSID != c.CSID {
+			h.sendToConn(c.Conn.ID(), protocol.New(protocol.TypeError, "仅当前接待坐席可回复该会话"))
+			return
+		}
 		msg.From = c.CSID
 		msg.FromRole = protocol.RoleCS
 		msg.FromName = c.UserName
@@ -624,11 +701,20 @@ func (h *Hub) handleAssign(c *Client, env protocol.Envelope) {
 }
 
 func (h *Hub) assignToCS(sessionID, csID string) error {
+	return h.assignToCSOpts(sessionID, csID, assignOpts{})
+}
+
+type assignOpts struct {
+	requireOnline bool
+	skipGroup     bool // admin may take any group
+}
+
+func (h *Hub) assignToCSOpts(sessionID, csID string, opts assignOpts) error {
 	cs, ok := h.Store.GetCS(csID)
 	if !ok {
 		return fmt.Errorf("坐席不存在，请重新登录后再接入")
 	}
-	if !cs.Online {
+	if opts.requireOnline && !cs.Online {
 		return fmt.Errorf("坐席未在线，请确认接待台 WebSocket 已连接")
 	}
 	prev, _ := h.Store.GetSession(sessionID)
@@ -636,21 +722,23 @@ func (h *Hub) assignToCS(sessionID, csID string) error {
 		return fmt.Errorf("会话不存在")
 	}
 	prevCSID := prev.CSID
-	// Transfer / assign must stay inside the same CS group (除非目标就是当前会话组).
+	// Transfer / assign must stay inside the same CS group (unless admin bypass).
 	sessGroup := store.NormalizeGroupID(prev.GroupID)
 	if sessGroup == "general" {
 		sessGroup = store.NormalizeGroupID(prev.Skill)
 	}
-	if prevCSID != "" && prevCSID != csID {
-		if from, ok := h.Store.GetCS(prevCSID); ok && !store.SameGroup(from.GroupID, cs.GroupID) {
-			return fmt.Errorf("只能转接给同组坐席")
+	if !opts.skipGroup {
+		if prevCSID != "" && prevCSID != csID {
+			if from, ok := h.Store.GetCS(prevCSID); ok && !store.SameGroup(from.GroupID, cs.GroupID) {
+				return fmt.Errorf("只能转接给同组坐席")
+			}
 		}
-	}
-	if prev.Stage == protocol.StageQueued || prev.Stage == protocol.StageAgent || prev.Stage == protocol.StageHuman {
-		if !store.SameGroup(cs.GroupID, sessGroup) && prev.Stage != protocol.StageAgent {
-			// Allow taking queued/human only within group; brand-new agent-stage take adopts CS group.
-			if prev.Stage == protocol.StageQueued || prev.Stage == protocol.StageHuman {
-				return fmt.Errorf("只能接待本分组（%s）的会话", cs.GroupID)
+		if prev.Stage == protocol.StageQueued || prev.Stage == protocol.StageAgent || prev.Stage == protocol.StageHuman {
+			if !store.SameGroup(cs.GroupID, sessGroup) && prev.Stage != protocol.StageAgent {
+				// Allow taking queued/human only within group; brand-new agent-stage take adopts CS group.
+				if prev.Stage == protocol.StageQueued || prev.Stage == protocol.StageHuman {
+					return fmt.Errorf("只能接待本分组（%s）的会话", cs.GroupID)
+				}
 			}
 		}
 	}
@@ -756,9 +844,19 @@ func (h *Hub) broadcastCSPresence() {
 	})
 }
 
-// ManualAssign is used by REST API.
+// ManualAssign is used by REST API. Online WS is not required so desk reply/assign works over HTTP.
 func (h *Hub) ManualAssign(sessionID, csID string) error {
-	return h.assignToCS(sessionID, csID)
+	if _, ok := h.Store.SetCSOnline(csID, true, "http-assign"); !ok {
+		// seat row may still be missing; assignToCSOpts will surface a clear error
+	}
+	return h.assignToCSOpts(sessionID, csID, assignOpts{})
+}
+
+// ManualAssignAsAdmin skips group walls (admin may take any seat's session).
+func (h *Hub) ManualAssignAsAdmin(sessionID, csID string) error {
+	if _, ok := h.Store.SetCSOnline(csID, true, "http-assign"); !ok {
+	}
+	return h.assignToCSOpts(sessionID, csID, assignOpts{skipGroup: true})
 }
 
 // CloseSession closes a session.

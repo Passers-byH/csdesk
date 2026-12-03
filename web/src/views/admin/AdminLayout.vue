@@ -56,6 +56,14 @@ const nav = computed(() => {
       roles: ['cs', 'admin'],
     },
     {
+      to: '/admin/roles',
+      name: 'roles',
+      label: '角色分组',
+      desc: '自定义角色',
+      badge: null as number | null,
+      roles: ['admin'],
+    },
+    {
       to: '/admin/users',
       name: 'users',
       label: '用户管理',
@@ -106,7 +114,8 @@ function connect() {
   const csName = auth.user.displayName || auth.user.username
   const groupId = auth.user.groupId || auth.user.skill || 'general'
   const skill = auth.user.skill || groupId
-  desk.setCurrentCs(csId, groupId)
+  const isAdmin = auth.user.role === 'admin'
+  desk.setCurrentCs(csId, groupId, isAdmin)
 
   // Refresh /me so server ensures cs_agents roster before assign/send.
   void auth.refreshMe()
@@ -117,7 +126,8 @@ function connect() {
     `&userId=${encodeURIComponent(csId)}` +
     `&userName=${encodeURIComponent(csName)}` +
     `&groupId=${encodeURIComponent(groupId)}` +
-    `&skill=${encodeURIComponent(skill)}`
+    `&skill=${encodeURIComponent(skill)}` +
+    `&isAdmin=${isAdmin ? '1' : '0'}`
   sock = new ImSocket(url)
   desk.bindSocket(sock)
   sock.connect()
@@ -139,8 +149,9 @@ watch(
 
 onMounted(() => {
   connect()
+  void desk.refreshAll()
   pollTimer = window.setInterval(() => {
-    if (desk.connected) desk.refreshAll()
+    void desk.refreshAll()
   }, 15000)
 })
 

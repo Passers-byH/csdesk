@@ -88,19 +88,16 @@ const filtered = computed(() => {
 const onlineAgents = computed(() => desk.peerAgents)
 
 const canReply = computed(
-  () =>
-    !!desk.connected &&
-    desk.active?.stage === 'human' &&
-    desk.active.csId === desk.currentCsId,
+  () => desk.active?.stage === 'human' && desk.active.csId === desk.currentCsId,
 )
 
 const replyHint = computed(() => {
   if (!desk.active || desk.active.stage === 'closed') return ''
-  if (!desk.connected) return '坐席通道未连接，请刷新页面'
-  if (desk.active.stage !== 'human') return '请先接入会话后再回复'
+  if (desk.active.stage !== 'human') return '请先点击「接入」后再回复'
   if (desk.active.csId !== desk.currentCsId) {
-    return `接入后才能回复（当前归属：${desk.active.csName || '无人'}）`
+    return `仅当前接待人可回复（归属：${desk.active.csName || '无人'}）。可点「接入」接管。`
   }
+  if (!desk.connected) return '实时通道未连接，仍可通过发送按钮回复'
   return ''
 })
 
@@ -134,12 +131,21 @@ function open(id: string) {
   desk.openSession(id)
 }
 
-function send() {
+async function send() {
   const text = draft.value.trim()
   if (!text || !canReply.value) return
-  desk.sendChat(text)
-  draft.value = ''
-  showQuick.value = false
+  try {
+    await desk.sendChat(text)
+    draft.value = ''
+    showQuick.value = false
+  } catch (e) {
+    errorBanner(e)
+  }
+}
+
+async function takeActive() {
+  if (!desk.active) return
+  await take(desk.active.id)
 }
 
 function insertQuick(text: string) {
@@ -321,6 +327,16 @@ onMounted(() => {
                 接入
               </button>
               <button
+                v-else-if="
+                  desk.active.stage === 'human' && desk.active.csId !== desk.currentCsId
+                "
+                class="btn btn-accent"
+                type="button"
+                @click="takeActive"
+              >
+                接管
+              </button>
+              <button
                 class="btn btn-ghost"
                 type="button"
                 :disabled="desk.active.stage === 'closed'"
@@ -469,7 +485,12 @@ onMounted(() => {
         <p v-if="!desk.queue.length" class="empty small">当前无排队</p>
 
         <h3 class="mt">本组坐席</h3>
-        <div v-for="a in desk.agents" :key="a.id" class="agent" :class="{ me: a.id === desk.currentCsId }">
+        <div
+          v-for="a in desk.visibleAgents"
+          :key="a.id"
+          class="agent"
+          :class="{ me: a.id === desk.currentCsId }"
+        >
           <div>
             <strong>{{ a.name }}</strong>
             <p>{{ skillLabel[a.groupId || a.skill] || a.groupId }} · 负载 {{ a.load }}/{{ a.maxLoad }}</p>

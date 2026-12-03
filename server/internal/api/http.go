@@ -22,11 +22,13 @@ type Server struct {
 	Hub         *hub.Hub
 	Store       store.Store
 	Users       *store.UserStore
+	Roles       *store.RoleStore
 	RAG         *rag.Engine
 	LLM         *llm.Client
 	LLMSettings *llm.SettingsStore
 	Bus         *redisx.Bus
 	WebDir      string
+	WSHandler   http.HandlerFunc
 }
 
 func (s *Server) Handler() http.Handler {
@@ -41,7 +43,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/sessions/", s.handleSessionSub)
 	mux.HandleFunc("/api/cs", s.handleCS)
 	mux.HandleFunc("/api/cs/groups", s.handleCSGroups)
+	mux.HandleFunc("/api/roles", s.handleRoles)
+	mux.HandleFunc("/api/roles/", s.handleRoleItem)
 	mux.HandleFunc("/api/queue", s.handleQueue)
+	if s.WSHandler != nil {
+		mux.HandleFunc("/ws", s.WSHandler)
+	}
 	mux.HandleFunc("/api/kb", s.handleKB)
 	mux.HandleFunc("/api/kb/", s.handleKBItem)
 	mux.HandleFunc("/api/kb/search", s.handleKBSearch)
@@ -252,7 +259,13 @@ func (s *Server) handleSessionSub(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		if err := s.Hub.ManualAssign(id, body.CSID); err != nil {
+		var err error
+		if claims.Role == "admin" {
+			err = s.Hub.ManualAssignAsAdmin(id, body.CSID)
+		} else {
+			err = s.Hub.ManualAssign(id, body.CSID)
+		}
+		if err != nil {
 			writeJSON(w, 400, map[string]string{"error": err.Error()})
 			return
 		}
@@ -260,7 +273,35 @@ func (s *Server) handleSessionSub(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, sess)
 		return
 	}
+	if len(parts) == 2 && parts[1] == "messages" && r.Method == http.MethodPost {
+		claims, ok := s.requireAuth(w, r, "admin", "cs")
+		if !ok {
+			return
+		}
+		var body struct {
+			Content string `json:"content"`
+		}
+		if err := readJSON(r, &body); err != nil || strings.TrimSpace(body.Content) == "" {
+			writeJSON(w, 400, map[string]string{"error": "content required"})
+			return
+		}
+		user, err := s.Users.GetByID(claims.UserID)
+		if err != nil {
+			writeJSON(w, 401, map[string]string{"error": "unauthorized"})
+			return
+		}
+		msg, err := s.Hub.PostCSChat(user.ID, user.DisplayName, id, body.Content)
+		if err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, msg)
+		return
+	}
 	if len(parts) == 2 && parts[1] == "close" && r.Method == http.MethodPost {
+		if _, ok := s.requireAuth(w, r, "admin", "cs"); !ok {
+			return
+		}
 		sess, ok := s.Hub.CloseSession(id)
 		if !ok {
 			writeJSON(w, 404, map[string]string{"error": "not found"})
@@ -290,14 +331,33 @@ func (s *Server) handleCS(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCSGroups(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
+	switch r.Method {
+	case http.MethodGet:
+		if _, ok := s.requireAuth(w, r, "admin", "cs"); !ok {
+			return
+		}
+		writeJSON(w, 200, s.Store.ListGroups())
+	case http.MethodPost:
+		if _, ok := s.requireAuth(w, r, "admin"); !ok {
+			return
+		}
+		var body struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+		}
+		if err := readJSON(r, &body); err != nil {
+			writeJSON(w, 400, map[string]string{"error": "invalid json"})
+			return
+		}
+		g, err := s.Store.CreateGroup(body.ID, body.Name)
+		if err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, g)
+	default:
 		writeJSON(w, 405, map[string]string{"error": "method not allowed"})
-		return
 	}
-	if _, ok := s.requireAuth(w, r, "admin", "cs"); !ok {
-		return
-	}
-	writeJSON(w, 200, s.Store.ListGroups())
 }
 
 func (s *Server) handleQueue(w http.ResponseWriter, r *http.Request) {

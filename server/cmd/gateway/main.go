@@ -70,11 +70,13 @@ func main() {
 		Hub:         h,
 		Store:       st,
 		Users:       users,
+		Roles:       store.NewRoleStore(pool),
 		RAG:         engine,
 		LLM:         llmClient,
 		LLMSettings: llmSettings,
 		Bus:         bus,
 		WebDir:      *webDir,
+		WSHandler:   ws.HTTPHandler(h),
 	}
 	go func() {
 		log.Printf("HTTP API listening on %s", *httpAddr)
