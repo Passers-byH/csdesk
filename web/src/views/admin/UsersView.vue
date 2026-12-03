@@ -11,6 +11,7 @@ const error = ref('')
 const notice = ref('')
 const query = ref('')
 const roleFilter = ref<'all' | AccountRole>('all')
+const groupFilter = ref('all')
 
 const form = ref({
   id: '',
@@ -47,6 +48,9 @@ const groupName = (id?: string) => {
 const filtered = computed(() => {
   let list = users.value
   if (roleFilter.value !== 'all') list = list.filter((u) => u.role === roleFilter.value)
+  if (groupFilter.value !== 'all') {
+    list = list.filter((u) => (u.groupId || u.skill || 'general') === groupFilter.value)
+  }
   const q = query.value.trim().toLowerCase()
   if (q) {
     list = list.filter(
@@ -203,6 +207,10 @@ onMounted(load)
           {{ f[1] }}
         </button>
       </div>
+      <select v-model="groupFilter" class="field group-filter" aria-label="按客服组筛选">
+        <option value="all">全部客服组</option>
+        <option v-for="g in groups" :key="g.id" :value="g.id">{{ g.name }}（{{ g.id }}）</option>
+      </select>
       <input v-model="query" class="field" placeholder="搜索用户名 / 昵称 / 手机号" />
     </div>
 
@@ -358,6 +366,11 @@ onMounted(load)
 
 .toolbar .field {
   min-width: min(320px, 100%);
+}
+
+.toolbar .group-filter {
+  min-width: min(200px, 100%);
+  flex: 0 1 220px;
 }
 
 .error {
