@@ -50,7 +50,13 @@ const router = createRouter({
           path: 'roles',
           name: 'roles',
           component: () => import('../views/admin/RolesView.vue'),
-          meta: { title: '角色分组', requiresAuth: true, roles: ['admin'] },
+          meta: { title: '角色管理', requiresAuth: true, roles: ['admin'] },
+        },
+        {
+          path: 'groups',
+          name: 'groups',
+          component: () => import('../views/admin/GroupsView.vue'),
+          meta: { title: '客服分组', requiresAuth: true, roles: ['admin'] },
         },
         {
           path: 'users',

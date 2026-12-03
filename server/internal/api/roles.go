@@ -54,7 +54,6 @@ func (s *Server) handleRoleItem(w http.ResponseWriter, r *http.Request) {
 			Code     *string `json:"code"`
 			Name     *string `json:"name"`
 			BaseRole *string `json:"baseRole"`
-			GroupID  *string `json:"groupId"`
 			Enabled  *bool   `json:"enabled"`
 		}
 		if err := readJSON(r, &body); err != nil {
@@ -70,9 +69,6 @@ func (s *Server) handleRoleItem(w http.ResponseWriter, r *http.Request) {
 			}
 			if body.BaseRole != nil {
 				role.BaseRole = strings.TrimSpace(*body.BaseRole)
-			}
-			if body.GroupID != nil {
-				role.GroupID = store.NormalizeGroupID(*body.GroupID)
 			}
 			if body.Enabled != nil {
 				role.Enabled = *body.Enabled

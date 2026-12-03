@@ -1,10 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { api } from '../../lib/api'
-import type { AccountRole, AppRole, CSGroup } from '../../lib/types'
+import type { AccountRole, AppRole } from '../../lib/types'
 
 const roles = ref<AppRole[]>([])
-const groups = ref<CSGroup[]>([])
 const loading = ref(false)
 const error = ref('')
 const notice = ref('')
@@ -14,16 +13,8 @@ const form = ref({
   code: '',
   name: '',
   baseRole: 'cs' as AccountRole,
-  groupId: 'general',
-  newGroupId: '',
-  newGroupName: '',
-  newGroupLat: '',
-  newGroupLng: '',
   enabled: true,
 })
-
-const cascadeTimeoutSec = ref(30)
-const groupGeo = ref<Record<string, { lat: string; lng: string }>>({})
 
 const baseRoleLabel: Record<AccountRole, string> = {
   user: '普通用户',
@@ -31,37 +22,15 @@ const baseRoleLabel: Record<AccountRole, string> = {
   admin: '管理员',
 }
 
-const groupOptions = computed(() => {
-  const map = new Map<string, string>()
-  for (const g of groups.value) map.set(g.id, g.name)
-  for (const r of roles.value) {
-    if (r.groupId && !map.has(r.groupId)) map.set(r.groupId, r.groupId)
-  }
-  return [...map.entries()].map(([id, name]) => ({ id, name }))
-})
-
-const filtered = computed(() => [...roles.value].sort((a, b) => a.baseRole.localeCompare(b.baseRole) || a.name.localeCompare(b.name)))
+const filtered = computed(() =>
+  [...roles.value].sort((a, b) => a.baseRole.localeCompare(b.baseRole) || a.name.localeCompare(b.name)),
+)
 
 async function load() {
   loading.value = true
   error.value = ''
   try {
-    const [r, g, settings] = await Promise.all([
-      api.roles(),
-      api.csGroups(),
-      api.cascadeSettings().catch(() => ({ cascadeTimeoutSec: 30 })),
-    ])
-    roles.value = r
-    groups.value = g
-    cascadeTimeoutSec.value = settings.cascadeTimeoutSec || 30
-    const next: Record<string, { lat: string; lng: string }> = {}
-    for (const item of g) {
-      next[item.id] = {
-        lat: item.lat != null ? String(item.lat) : '',
-        lng: item.lng != null ? String(item.lng) : '',
-      }
-    }
-    groupGeo.value = next
+    roles.value = await api.roles()
   } catch (e) {
     error.value = e instanceof Error ? e.message : '加载失败'
   } finally {
@@ -75,11 +44,6 @@ function reset() {
     code: '',
     name: '',
     baseRole: 'cs',
-    groupId: 'general',
-    newGroupId: '',
-    newGroupName: '',
-    newGroupLat: '',
-    newGroupLng: '',
     enabled: true,
   }
 }
@@ -90,63 +54,18 @@ function edit(role: AppRole) {
     code: role.code,
     name: role.name,
     baseRole: role.baseRole,
-    groupId: role.groupId || 'general',
-    newGroupId: '',
-    newGroupName: '',
-    newGroupLat: '',
-    newGroupLng: '',
     enabled: role.enabled,
   }
-}
-
-async function ensureGroup() {
-  const id = form.value.newGroupId.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '')
-  const name = form.value.newGroupName.trim() || form.value.name.trim()
-  if (!id) return form.value.groupId
-  await api.createCSGroup({
-    id,
-    name: name || id,
-    lat: Number(form.value.newGroupLat) || 0,
-    lng: Number(form.value.newGroupLng) || 0,
-  })
-  form.value.groupId = id
-  form.value.newGroupId = ''
-  form.value.newGroupName = ''
-  form.value.newGroupLat = ''
-  form.value.newGroupLng = ''
-  groups.value = await api.csGroups()
-  return id
-}
-
-async function saveGroupGeo(g: CSGroup) {
-  const geo = groupGeo.value[g.id] || { lat: '', lng: '' }
-  await api.updateCSGroup(g.id, {
-    name: g.name,
-    lat: Number(geo.lat) || 0,
-    lng: Number(geo.lng) || 0,
-  })
-  notice.value = `已更新分组坐标：${g.name}`
-  await load()
-}
-
-async function saveCascade() {
-  const res = await api.saveCascadeSettings(Number(cascadeTimeoutSec.value) || 30)
-  cascadeTimeoutSec.value = res.cascadeTimeoutSec
-  notice.value = `级联等待已设为 ${res.cascadeTimeoutSec} 秒`
 }
 
 async function save() {
   error.value = ''
   notice.value = ''
   try {
-    if (form.value.newGroupId.trim()) {
-      await ensureGroup()
-    }
     const payload = {
       code: form.value.code.trim(),
       name: form.value.name.trim(),
       baseRole: form.value.baseRole,
-      groupId: form.value.groupId,
       enabled: form.value.enabled,
     }
     if (!payload.code || !payload.name) {
@@ -201,8 +120,8 @@ onMounted(load)
   <div class="roles">
     <header class="head">
       <div>
-        <h2>角色分组</h2>
-        <p>按角色绑定客服分组；分组坐标用于广告留资就近推送，超时级联下一近邻组。</p>
+        <h2>角色管理</h2>
+        <p>角色只定义权限基类（管理员 / 客服 / 用户），与客服分组相互独立。</p>
       </div>
       <button class="btn btn-ghost" type="button" @click="load">刷新</button>
     </header>
@@ -236,31 +155,6 @@ onMounted(load)
               <option value="user">普通用户</option>
             </select>
           </label>
-          <label v-if="form.baseRole === 'cs' || form.baseRole === 'admin'">
-            归属分组
-            <select v-model="form.groupId" class="field">
-              <option v-for="g in groupOptions" :key="g.id" :value="g.id">{{ g.name }}（{{ g.id }}）</option>
-            </select>
-          </label>
-          <div v-if="form.baseRole === 'cs' || form.baseRole === 'admin'" class="new-group">
-            <p class="hint">或新建分组并绑定到该角色</p>
-            <label>
-              新分组 ID
-              <input v-model="form.newGroupId" class="field" placeholder="vip" />
-            </label>
-            <label>
-              新分组名称
-              <input v-model="form.newGroupName" class="field" placeholder="VIP 组" />
-            </label>
-            <label>
-              纬度
-              <input v-model="form.newGroupLat" class="field" placeholder="31.2304" />
-            </label>
-            <label>
-              经度
-              <input v-model="form.newGroupLng" class="field" placeholder="121.4737" />
-            </label>
-          </div>
           <label class="check">
             <input v-model="form.enabled" type="checkbox" />
             启用角色
@@ -286,9 +180,6 @@ onMounted(load)
           </div>
           <p>
             {{ baseRoleLabel[role.baseRole] || role.baseRole }}
-            <template v-if="role.baseRole === 'cs' || role.baseRole === 'admin'">
-              · 分组 {{ groupOptions.find((g) => g.id === role.groupId)?.name || role.groupId }}
-            </template>
             · {{ formatTime(role.createdAt) }}
           </p>
           <div class="actions">
@@ -302,35 +193,6 @@ onMounted(load)
         <p v-if="!filtered.length && !loading" class="empty">暂无角色</p>
       </section>
     </div>
-
-    <section class="panel geo">
-      <h3>分组坐标与级联等待</h3>
-      <p class="hint">留资用户按距离推送到最近组；该组超时未接待则推送下一近邻组。</p>
-      <form class="cascade" @submit.prevent="saveCascade">
-        <label>
-          级联等待（秒）
-          <input v-model.number="cascadeTimeoutSec" class="field" type="number" min="5" max="600" />
-        </label>
-        <button class="btn btn-primary" type="submit">保存等待时间</button>
-      </form>
-      <article v-for="g in groups" :key="g.id" class="row-card">
-        <div class="top">
-          <strong>{{ g.name }}</strong>
-          <span class="code">{{ g.id }}</span>
-        </div>
-        <div v-if="groupGeo[g.id]" class="geo-fields">
-          <label>
-            纬度
-            <input v-model="groupGeo[g.id].lat" class="field" placeholder="纬度" />
-          </label>
-          <label>
-            经度
-            <input v-model="groupGeo[g.id].lng" class="field" placeholder="经度" />
-          </label>
-          <button class="btn btn-ghost" type="button" @click="saveGroupGeo(g)">保存坐标</button>
-        </div>
-      </article>
-    </section>
   </div>
 </template>
 
@@ -354,36 +216,22 @@ onMounted(load)
   color: var(--muted);
 }
 
-.error {
-  color: var(--danger);
-}
-
-.notice {
-  color: var(--ok);
-}
-
 .grid {
   display: grid;
-  grid-template-columns: minmax(280px, 360px) 1fr;
-  gap: 1rem;
-}
-
-@media (max-width: 960px) {
-  .grid {
-    grid-template-columns: 1fr;
-  }
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+  gap: 0.85rem;
 }
 
 .panel {
-  background: rgba(255, 255, 255, 0.72);
-  border: 1px solid rgba(11, 61, 74, 0.08);
-  border-radius: 16px;
-  padding: 1rem 1.1rem;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--paper) 92%, transparent);
+  padding: 0.85rem;
 }
 
 .panel h3 {
-  margin: 0 0 0.85rem;
-  font-size: 1rem;
+  margin: 0 0 0.75rem;
+  font-size: 0.95rem;
+  color: var(--ink);
 }
 
 .form {
@@ -394,142 +242,94 @@ onMounted(load)
 .form label {
   display: grid;
   gap: 0.3rem;
-  font-size: 0.86rem;
   color: var(--muted);
+  font-size: 0.86rem;
 }
 
 .field {
   width: 100%;
-  border: 1px solid rgba(11, 61, 74, 0.14);
-  border-radius: 10px;
-  padding: 0.55rem 0.7rem;
-  background: #fff;
+  border: 1px solid var(--line);
+  background: rgba(255, 250, 243, 0.9);
+  border-radius: 14px;
+  padding: 0.75rem 0.9rem;
   color: var(--ink);
 }
 
 .check {
-  display: flex !important;
+  display: inline-flex;
+  gap: 0.35rem;
   align-items: center;
-  gap: 0.45rem;
-  grid-template-columns: none !important;
-}
-
-.new-group {
-  display: grid;
-  gap: 0.55rem;
-  padding: 0.65rem 0.7rem;
-  border-radius: 12px;
-  background: rgba(11, 61, 74, 0.04);
-}
-
-.hint {
-  margin: 0;
-  font-size: 0.8rem;
   color: var(--muted);
 }
 
 .actions {
   display: flex;
+  gap: 0.4rem;
   flex-wrap: wrap;
-  gap: 0.45rem;
 }
 
 .list {
-  display: grid;
-  gap: 0.7rem;
-  align-content: start;
+  max-height: 70vh;
+  overflow: auto;
 }
 
 .row-card {
-  padding: 0.8rem 0.85rem;
-  border-radius: 12px;
-  background: rgba(255, 255, 255, 0.9);
-  border: 1px solid rgba(11, 61, 74, 0.06);
+  padding: 0.7rem 0.75rem;
+  border-bottom: 1px solid var(--line);
 }
 
-.top {
+.row-card .top {
   display: flex;
   justify-content: space-between;
   gap: 0.5rem;
-  align-items: center;
+}
+
+.row-card strong {
+  color: var(--ink);
+  margin-right: 0.35rem;
 }
 
 .code {
-  margin-left: 0.45rem;
   color: var(--muted);
-  font-size: 0.85rem;
+  font-size: 0.82rem;
 }
 
 .row-card p {
-  margin: 0.35rem 0 0.55rem;
+  margin: 0.35rem 0 0;
   color: var(--muted);
-  font-size: 0.86rem;
+  font-size: 0.88rem;
 }
 
 .chip {
+  display: inline-block;
+  padding: 0.08rem 0.4rem;
+  border: 1px solid var(--line);
   font-size: 0.75rem;
-  padding: 0.15rem 0.5rem;
-  border-radius: 999px;
-  background: rgba(11, 61, 74, 0.08);
+  color: var(--muted);
 }
 
 .chip.ok {
-  color: var(--ok);
-  background: rgba(46, 125, 50, 0.12);
+  color: #1f6b3a;
 }
 
 .chip.warn {
-  color: var(--danger);
-  background: rgba(180, 35, 24, 0.1);
+  color: #8a5a12;
+}
+
+.error {
+  color: #a12622;
+}
+
+.notice {
+  color: #1f6b3a;
 }
 
 .empty {
-  margin: 0;
   color: var(--muted);
 }
 
-.geo {
-  margin-top: 1rem;
-}
-
-.geo .hint {
-  margin: 0 0 0.75rem;
-  color: var(--muted);
-  font-size: 0.86rem;
-}
-
-.cascade {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.65rem;
-  align-items: end;
-  margin-bottom: 0.85rem;
-}
-
-.cascade label {
-  display: grid;
-  gap: 0.3rem;
-  font-size: 0.86rem;
-  color: var(--muted);
-}
-
-.geo-fields {
-  display: grid;
-  grid-template-columns: 1fr 1fr auto;
-  gap: 0.55rem;
-  align-items: end;
-  margin-top: 0.55rem;
-}
-
-.geo-fields label {
-  display: grid;
-  gap: 0.3rem;
-  font-size: 0.8rem;
-  color: var(--muted);
-}
-
-@media (max-width: 720px) {
-  .geo-fields {
+@media (max-width: 900px) {
+  .grid {
     grid-template-columns: 1fr;
   }
 }

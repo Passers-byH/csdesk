@@ -213,7 +213,6 @@ export interface AppRole {
   code: string
   name: string
   baseRole: AccountRole
-  groupId: string
   enabled: boolean
   createdAt: number
 }

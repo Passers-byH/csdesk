@@ -44,8 +44,6 @@ const groupName = (id?: string) => {
   return groups.value.find((g) => g.id === id)?.name || id
 }
 
-const csRoles = computed(() => roles.value.filter((r) => r.enabled && (r.baseRole === 'cs' || r.baseRole === 'admin')))
-
 const filtered = computed(() => {
   let list = users.value
   if (roleFilter.value !== 'all') list = list.filter((u) => u.role === roleFilter.value)
@@ -80,11 +78,8 @@ function applyRoleId(roleId: string) {
   form.value.roleId = roleId
   const hit = roles.value.find((r) => r.id === roleId)
   if (!hit) return
+  // 角色只带权限基类；客服分组保持用户单独选择，不随角色覆盖。
   form.value.role = hit.baseRole
-  if (hit.baseRole === 'cs' || hit.baseRole === 'admin') {
-    form.value.groupId = hit.groupId || 'general'
-    form.value.skill = form.value.groupId
-  }
 }
 
 function reset() {
@@ -269,17 +264,9 @@ onMounted(load)
             <select
               v-model="form.groupId"
               class="field"
-              :disabled="Boolean(form.roleId)"
               @change="form.skill = form.groupId"
             >
-              <option v-for="g in groups" :key="g.id" :value="g.id">{{ g.name }}</option>
-              <option
-                v-for="r in csRoles.filter((x) => !groups.some((g) => g.id === x.groupId))"
-                :key="'role-' + r.id"
-                :value="r.groupId"
-              >
-                {{ r.name }}（{{ r.groupId }}）
-              </option>
+              <option v-for="g in groups" :key="g.id" :value="g.id">{{ g.name }}（{{ g.id }}）</option>
             </select>
           </label>
           <label>

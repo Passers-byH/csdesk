@@ -66,8 +66,16 @@ const nav = computed(() => {
     {
       to: '/admin/roles',
       name: 'roles',
-      label: '角色分组',
-      desc: '自定义角色',
+      label: '角色管理',
+      desc: '权限角色',
+      badge: null as number | null,
+      roles: ['admin'],
+    },
+    {
+      to: '/admin/groups',
+      name: 'groups',
+      label: '客服分组',
+      desc: '分组与坐标',
       badge: null as number | null,
       roles: ['admin'],
     },

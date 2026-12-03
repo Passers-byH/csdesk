@@ -74,15 +74,17 @@ func (s *Server) handleUsers(w http.ResponseWriter, r *http.Request) {
 		skill := defaultSkill(body.Skill)
 		groupID := store.NormalizeGroupID(body.GroupID)
 		roleID := strings.TrimSpace(body.RoleID)
+		// 角色只决定权限基类；客服分组由 groupId 单独指定，互不绑定。
 		if roleID != "" && s.Roles != nil {
 			if ar, err := s.Roles.Get(roleID); err == nil {
 				role = ar.BaseRole
-				groupID = store.NormalizeGroupID(ar.GroupID)
-				skill = groupID
 			}
 		}
-		if groupID == "general" {
+		if groupID == "general" && skill != "" {
 			groupID = store.NormalizeGroupID(skill)
+		}
+		if skill == "general" || skill == "" {
+			skill = groupID
 		}
 		user, err := s.Users.Create(store.AppUser{
 			ID: id, Username: body.Username, PasswordHash: hash,
@@ -151,14 +153,12 @@ func (s *Server) handleUserItem(w http.ResponseWriter, r *http.Request) {
 				if u.RoleID != "" && s.Roles != nil {
 					if ar, err := s.Roles.Get(u.RoleID); err == nil {
 						u.Role = ar.BaseRole
-						u.GroupID = store.NormalizeGroupID(ar.GroupID)
-						u.Skill = u.GroupID
 					}
 				}
 			}
 			if body.Skill != nil {
 				u.Skill = defaultSkill(*body.Skill)
-				if body.GroupID == nil && body.RoleID == nil {
+				if body.GroupID == nil {
 					u.GroupID = store.NormalizeGroupID(u.Skill)
 				}
 			}
