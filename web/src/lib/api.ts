@@ -81,6 +81,12 @@ export const api = {
     q?: string
     groupId?: string
     onlyComplete?: boolean
+    createdFrom?: string
+    createdTo?: string
+    signedFrom?: string
+    signedTo?: string
+    endedFrom?: string
+    endedTo?: string
   }) => {
     const qs = new URLSearchParams()
     if (params?.page) qs.set('page', String(params.page))
@@ -92,6 +98,12 @@ export const api = {
     if (params?.q?.trim()) qs.set('q', params.q.trim())
     if (params?.groupId && params.groupId !== 'all') qs.set('groupId', params.groupId)
     if (params?.onlyComplete) qs.set('onlyComplete', '1')
+    if (params?.createdFrom) qs.set('createdFrom', params.createdFrom)
+    if (params?.createdTo) qs.set('createdTo', params.createdTo)
+    if (params?.signedFrom) qs.set('signedFrom', params.signedFrom)
+    if (params?.signedTo) qs.set('signedTo', params.signedTo)
+    if (params?.endedFrom) qs.set('endedFrom', params.endedFrom)
+    if (params?.endedTo) qs.set('endedTo', params.endedTo)
     const suffix = qs.toString() ? `?${qs}` : ''
     return req<LeadPage>(`/api/leads${suffix}`)
   },

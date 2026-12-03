@@ -341,8 +341,37 @@ type LeadListQuery struct {
 	ConvertResult string
 	Q             string
 	OnlyComplete  bool
-	Page          int
-	PageSize      int
+	// Date filters as yyyy-MM-dd (inclusive day range). Zero/empty = no bound.
+	CreatedFrom string
+	CreatedTo   string
+	SignedFrom  string
+	SignedTo    string
+	EndedFrom   string
+	EndedTo     string
+	Page        int
+	PageSize    int
+}
+
+// ParseLeadDayStart returns local-midnight ms for yyyy-MM-dd, or 0 if invalid.
+func ParseLeadDayStart(ymd string) int64 {
+	ymd = strings.TrimSpace(ymd)
+	if ymd == "" {
+		return 0
+	}
+	t, err := time.ParseInLocation("2006-01-02", ymd, time.Local)
+	if err != nil {
+		return 0
+	}
+	return t.UnixMilli()
+}
+
+// ParseLeadDayEndExclusive returns next-day midnight ms (exclusive end), or 0.
+func ParseLeadDayEndExclusive(ymd string) int64 {
+	start := ParseLeadDayStart(ymd)
+	if start == 0 {
+		return 0
+	}
+	return start + 24*60*60*1000
 }
 
 // LeadPage is a paginated lead list result.
@@ -413,6 +442,21 @@ func (l *LeadStore) ListPage(q LeadListQuery) (*LeadPage, error) {
 		args = append(args, like)
 		argN++
 	}
+	addDayRange := func(col string, fromYMD, toYMD string) {
+		if from := ParseLeadDayStart(fromYMD); from > 0 {
+			where = append(where, fmt.Sprintf("%s >= $%d", col, argN))
+			args = append(args, from)
+			argN++
+		}
+		if toEx := ParseLeadDayEndExclusive(toYMD); toEx > 0 {
+			where = append(where, fmt.Sprintf("%s > 0 AND %s < $%d", col, col, argN))
+			args = append(args, toEx)
+			argN++
+		}
+	}
+	addDayRange("created_at", q.CreatedFrom, q.CreatedTo)
+	addDayRange("signed_at", q.SignedFrom, q.SignedTo)
+	addDayRange("ended_at", q.EndedFrom, q.EndedTo)
 
 	clause := ""
 	if len(where) > 0 {

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 const props = withDefaults(
   defineProps<{
@@ -17,7 +17,9 @@ const emit = defineEmits<{
 }>()
 
 const open = ref(false)
+const dropUp = ref(false)
 const root = ref<HTMLElement | null>(null)
+const panel = ref<HTMLElement | null>(null)
 
 const WEEKDAYS = ['日', '一', '二', '三', '四', '五', '六']
 
@@ -114,22 +116,62 @@ function pickToday() {
   open.value = false
 }
 
+async function toggle() {
+  if (open.value) {
+    open.value = false
+    return
+  }
+  open.value = true
+  dropUp.value = false
+  await nextTick()
+  placePanel()
+}
+
+function placePanel() {
+  if (!root.value || !panel.value) return
+  const rect = root.value.getBoundingClientRect()
+  const panelH = panel.value.offsetHeight || 320
+  const gap = 8
+  const spaceBelow = window.innerHeight - rect.bottom - gap
+  const spaceAbove = rect.top - gap
+  dropUp.value = spaceBelow < panelH && spaceAbove > spaceBelow
+}
+
 function onDocClick(e: MouseEvent) {
   if (!open.value || !root.value) return
   if (!root.value.contains(e.target as Node)) open.value = false
 }
 
-onMounted(() => document.addEventListener('mousedown', onDocClick))
-onBeforeUnmount(() => document.removeEventListener('mousedown', onDocClick))
+function onWinChange() {
+  if (open.value) placePanel()
+}
+
+onMounted(() => {
+  document.addEventListener('mousedown', onDocClick)
+  window.addEventListener('resize', onWinChange)
+  window.addEventListener('scroll', onWinChange, true)
+})
+onBeforeUnmount(() => {
+  document.removeEventListener('mousedown', onDocClick)
+  window.removeEventListener('resize', onWinChange)
+  window.removeEventListener('scroll', onWinChange, true)
+})
 </script>
 
 <template>
   <div ref="root" class="dp">
-    <button class="dp-trigger field" type="button" @click="open = !open">
+    <button class="dp-trigger field" type="button" @click="toggle">
       <span :class="{ muted: !display }">{{ display || placeholder }}</span>
       <span class="caret" aria-hidden="true">▾</span>
     </button>
-    <div v-if="open" class="dp-panel" role="dialog" aria-label="选择日期">
+    <div
+      v-if="open"
+      ref="panel"
+      class="dp-panel"
+      :class="{ up: dropUp }"
+      role="dialog"
+      aria-label="选择日期"
+    >
       <header class="dp-head">
         <button type="button" class="nav" title="上一年" @click="prevYear">«</button>
         <button type="button" class="nav" title="上一月" @click="prevMonth">‹</button>
@@ -168,6 +210,11 @@ onBeforeUnmount(() => document.removeEventListener('mousedown', onDocClick))
 .dp {
   position: relative;
   width: 100%;
+  z-index: 1;
+}
+
+.dp:focus-within {
+  z-index: 40;
 }
 
 .dp-trigger {
@@ -182,24 +229,32 @@ onBeforeUnmount(() => document.removeEventListener('mousedown', onDocClick))
 }
 
 .dp-trigger .muted {
-  color: var(--muted);
+  color: #6b7280;
 }
 
 .caret {
-  color: var(--muted);
+  color: #6b7280;
   font-size: 0.75rem;
 }
 
 .dp-panel {
   position: absolute;
-  z-index: 30;
+  z-index: 50;
   top: calc(100% + 0.35rem);
+  bottom: auto;
   left: 0;
   width: min(18.5rem, 92vw);
   padding: 0.65rem;
-  border: 1px solid var(--line);
-  background: var(--panel);
-  box-shadow: 0 10px 28px color-mix(in srgb, #000 14%, transparent);
+  border: 1px solid #d6d3cd;
+  /* 不透明实底，避免透出下方内容 */
+  background: #ffffff;
+  color: #1f2937;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.18);
+}
+
+.dp-panel.up {
+  top: auto;
+  bottom: calc(100% + 0.35rem);
 }
 
 .dp-head {
@@ -212,14 +267,14 @@ onBeforeUnmount(() => document.removeEventListener('mousedown', onDocClick))
 
 .dp-head strong {
   text-align: center;
-  color: var(--ink);
+  color: #111827;
   font-size: 0.92rem;
 }
 
 .nav {
   border: 0;
-  background: transparent;
-  color: var(--muted);
+  background: #ffffff;
+  color: #4b5563;
   cursor: pointer;
   width: 1.7rem;
   height: 1.7rem;
@@ -227,8 +282,8 @@ onBeforeUnmount(() => document.removeEventListener('mousedown', onDocClick))
 }
 
 .nav:hover {
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
-  color: var(--ink);
+  background: #eef2ff;
+  color: #111827;
 }
 
 .dp-week,
@@ -236,19 +291,20 @@ onBeforeUnmount(() => document.removeEventListener('mousedown', onDocClick))
   display: grid;
   grid-template-columns: repeat(7, 1fr);
   gap: 0.15rem;
+  background: #ffffff;
 }
 
 .dp-week span {
   text-align: center;
   font-size: 0.75rem;
-  color: var(--muted);
+  color: #6b7280;
   padding: 0.2rem 0;
 }
 
 .day {
   border: 0;
-  background: transparent;
-  color: var(--ink);
+  background: #ffffff;
+  color: #111827;
   height: 2rem;
   border-radius: 0.25rem;
   cursor: pointer;
@@ -257,20 +313,20 @@ onBeforeUnmount(() => document.removeEventListener('mousedown', onDocClick))
 }
 
 .day:hover {
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  background: #e8eefc;
 }
 
 .day.out {
-  color: color-mix(in srgb, var(--muted) 70%, transparent);
+  color: #9ca3af;
 }
 
 .day.today {
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, var(--line));
+  box-shadow: inset 0 0 0 1px #6b8fd4;
 }
 
 .day.selected {
-  background: color-mix(in srgb, var(--accent) 28%, transparent);
-  color: var(--ink);
+  background: #dbe7ff;
+  color: #111827;
   font-weight: 600;
 }
 
@@ -279,13 +335,14 @@ onBeforeUnmount(() => document.removeEventListener('mousedown', onDocClick))
   justify-content: space-between;
   margin-top: 0.45rem;
   padding-top: 0.35rem;
-  border-top: 1px solid var(--line);
+  border-top: 1px solid #e5e7eb;
+  background: #ffffff;
 }
 
 .link {
   border: 0;
-  background: transparent;
-  color: var(--ink);
+  background: #ffffff;
+  color: #1f2937;
   cursor: pointer;
   font: inherit;
   font-size: 0.85rem;
@@ -299,8 +356,8 @@ onBeforeUnmount(() => document.removeEventListener('mousedown', onDocClick))
 .field {
   min-width: 0;
   padding: 0.45rem 0.65rem;
-  border: 1px solid var(--line);
-  background: var(--panel);
-  color: var(--ink);
+  border: 1px solid #d6d3cd;
+  background: #ffffff;
+  color: #1f2937;
 }
 </style>

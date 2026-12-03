@@ -178,6 +178,12 @@ func (s *Server) handleLeads(w http.ResponseWriter, r *http.Request) {
 		Q:             q.Get("q"),
 		OnlyComplete:  q.Get("onlyComplete") == "1" || strings.EqualFold(q.Get("onlyComplete"), "true"),
 		FilterGroup:   q.Get("groupId"),
+		CreatedFrom:   q.Get("createdFrom"),
+		CreatedTo:     q.Get("createdTo"),
+		SignedFrom:    q.Get("signedFrom"),
+		SignedTo:      q.Get("signedTo"),
+		EndedFrom:     q.Get("endedFrom"),
+		EndedTo:       q.Get("endedTo"),
 		Page:          page,
 		PageSize:      pageSize,
 	}

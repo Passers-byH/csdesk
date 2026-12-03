@@ -20,6 +20,12 @@ const stageFilter = ref<'all' | string>('all')
 const convertFilter = ref<'all' | string>('all')
 const onlyComplete = ref(false)
 const groupFilter = ref('all')
+const createdFrom = ref('')
+const createdTo = ref('')
+const signedFrom = ref('')
+const signedTo = ref('')
+const endedFrom = ref('')
+const endedTo = ref('')
 
 const page = ref(1)
 const pageSize = ref<LeadPageSize>(10)
@@ -100,6 +106,12 @@ async function load() {
       q: query.value,
       groupId: auth.user?.role === 'admin' ? groupFilter.value : undefined,
       onlyComplete: onlyComplete.value,
+      createdFrom: createdFrom.value || undefined,
+      createdTo: createdTo.value || undefined,
+      signedFrom: signedFrom.value || undefined,
+      signedTo: signedTo.value || undefined,
+      endedFrom: endedFrom.value || undefined,
+      endedTo: endedTo.value || undefined,
     })
     leads.value = res.items || []
     total.value = res.total
@@ -119,6 +131,16 @@ async function load() {
 function resetAndLoad() {
   page.value = 1
   void load()
+}
+
+function clearDateFilters() {
+  createdFrom.value = ''
+  createdTo.value = ''
+  signedFrom.value = ''
+  signedTo.value = ''
+  endedFrom.value = ''
+  endedTo.value = ''
+  resetAndLoad()
 }
 
 function setPage(p: number) {
@@ -328,6 +350,29 @@ onMounted(async () => {
         </select>
       </div>
       <input v-model="query" class="field" placeholder="搜索姓名 / 手机 / 地址 / IP / 分组" />
+    </div>
+
+    <div class="date-filters">
+      <div class="date-row">
+        <span>创建时间</span>
+        <DatePicker v-model="createdFrom" placeholder="开始日期" />
+        <span class="sep">至</span>
+        <DatePicker v-model="createdTo" placeholder="结束日期" />
+      </div>
+      <div class="date-row">
+        <span>签约时间</span>
+        <DatePicker v-model="signedFrom" placeholder="开始日期" />
+        <span class="sep">至</span>
+        <DatePicker v-model="signedTo" placeholder="结束日期" />
+      </div>
+      <div class="date-row">
+        <span>结束时间</span>
+        <DatePicker v-model="endedFrom" placeholder="开始日期" />
+        <span class="sep">至</span>
+        <DatePicker v-model="endedTo" placeholder="结束日期" />
+      </div>
+      <button class="btn btn-ghost" type="button" @click="resetAndLoad">应用筛选</button>
+      <button class="btn btn-ghost" type="button" @click="clearDateFilters">清空日期</button>
     </div>
 
     <p v-if="error" class="error">{{ error }}</p>
@@ -735,22 +780,51 @@ onMounted(async () => {
   font: inherit;
 }
 
+.date-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.65rem 0.85rem;
+  align-items: end;
+  margin-bottom: 0.85rem;
+  padding: 0.75rem 0.85rem;
+  border: 1px solid var(--line);
+  background: #ffffff;
+}
+
+.date-row {
+  display: grid;
+  grid-template-columns: 4.5rem minmax(8rem, 10rem) auto minmax(8rem, 10rem);
+  gap: 0.4rem;
+  align-items: center;
+}
+
+.date-row > span:first-child {
+  color: var(--muted);
+  font-size: 0.86rem;
+}
+
+.date-row .sep {
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+
 .modal-mask {
   position: fixed;
   inset: 0;
-  background: color-mix(in srgb, #000 45%, transparent);
+  background: rgba(0, 0, 0, 0.55);
   display: grid;
   place-items: center;
-  z-index: 40;
+  z-index: 60;
   padding: 1rem;
 }
 
 .modal {
   width: min(28rem, 100%);
-  background: var(--panel);
-  border: 1px solid var(--line);
+  background: #ffffff;
+  border: 1px solid #d6d3cd;
   padding: 1.1rem 1.2rem;
-  box-shadow: 0 12px 40px color-mix(in srgb, #000 18%, transparent);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.22);
+  color: #1f2937;
 }
 
 .modal h3 {
