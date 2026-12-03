@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { api } from '../../lib/api'
-import type { EmbedStatus, LLMSettings } from '../../lib/types'
+import type { EmbedStatus, LLMProviderPreset, LLMSettings } from '../../lib/types'
 
 const loading = ref(false)
 const saving = ref(false)
@@ -10,28 +10,42 @@ const reindexing = ref(false)
 const error = ref('')
 const notice = ref('')
 const embed = ref<EmbedStatus | null>(null)
+const presets = ref<LLMProviderPreset[]>([])
 
 const form = ref({
-  provider: 'openai_compatible',
-  apiBase: 'https://api.openai.com/v1',
+  provider: 'qwen',
+  apiBase: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
   apiKey: '',
   clearApiKey: false,
-  chatModel: 'gpt-4o-mini',
-  embedModel: 'text-embedding-3-small',
+  embedApiBase: '',
+  embedApiKey: '',
+  clearEmbedApiKey: false,
+  chatModel: 'qwen-plus',
+  embedModel: 'text-embedding-v2',
   embedDim: 1536,
   temperature: 0.3,
   systemPrompt: '',
   enabled: false,
   apiKeyMasked: '',
   hasApiKey: false,
+  embedApiKeyMasked: '',
+  hasEmbedApiKey: false,
 })
+
+const activePreset = computed(() => presets.value.find((p) => p.id === form.value.provider))
+const showEmbedExtra = computed(
+  () => form.value.provider === 'deepseek' || form.value.provider === 'custom',
+)
 
 function applySettings(s: LLMSettings) {
   form.value = {
-    provider: s.provider || 'openai_compatible',
+    provider: s.provider || 'qwen',
     apiBase: s.apiBase,
     apiKey: '',
     clearApiKey: false,
+    embedApiBase: s.embedApiBase || '',
+    embedApiKey: '',
+    clearEmbedApiKey: false,
     chatModel: s.chatModel,
     embedModel: s.embedModel,
     embedDim: s.embedDim || 1536,
@@ -40,15 +54,29 @@ function applySettings(s: LLMSettings) {
     enabled: s.enabled,
     apiKeyMasked: s.apiKeyMasked,
     hasApiKey: s.hasApiKey,
+    embedApiKeyMasked: s.embedApiKeyMasked || '',
+    hasEmbedApiKey: s.hasEmbedApiKey || false,
   }
+}
+
+function applyPreset(id: string) {
+  const p = presets.value.find((x) => x.id === id)
+  form.value.provider = id
+  if (!p) return
+  if (p.apiBase) form.value.apiBase = p.apiBase
+  if (p.chatModel) form.value.chatModel = p.chatModel
+  if (p.embedModel) form.value.embedModel = p.embedModel
+  if (p.embedDim) form.value.embedDim = p.embedDim
+  form.value.embedApiBase = p.embedApiBase || ''
 }
 
 async function load() {
   loading.value = true
   error.value = ''
   try {
-    const [settings, status] = await Promise.all([api.llmSettings(), api.kbEmbedStatus()])
-    applySettings(settings)
+    const [res, status] = await Promise.all([api.llmSettings(), api.kbEmbedStatus()])
+    presets.value = res.presets || []
+    applySettings(res.settings)
     embed.value = status
   } catch (e) {
     error.value = e instanceof Error ? e.message : '加载失败'
@@ -65,6 +93,7 @@ async function save() {
     const payload: Record<string, unknown> = {
       provider: form.value.provider,
       apiBase: form.value.apiBase.trim(),
+      embedApiBase: form.value.embedApiBase.trim(),
       chatModel: form.value.chatModel.trim(),
       embedModel: form.value.embedModel.trim(),
       embedDim: Number(form.value.embedDim) || 1536,
@@ -74,8 +103,11 @@ async function save() {
     }
     if (form.value.clearApiKey) payload.clearApiKey = true
     else if (form.value.apiKey.trim()) payload.apiKey = form.value.apiKey.trim()
+    if (form.value.clearEmbedApiKey) payload.clearEmbedApiKey = true
+    else if (form.value.embedApiKey.trim()) payload.embedApiKey = form.value.embedApiKey.trim()
     const saved = await api.saveLLMSettings(payload)
-    applySettings(saved)
+    presets.value = saved.presets || presets.value
+    applySettings(saved.settings)
     embed.value = await api.kbEmbedStatus()
     notice.value = '大模型配置已保存'
   } catch (e) {
@@ -91,7 +123,8 @@ async function test() {
   notice.value = ''
   try {
     const res = await api.testLLM()
-    notice.value = `连通成功：${res.reply}`
+    const extra = res.embedReady ? '；向量接口可用' : '；向量接口未就绪（可先对话，向量用千问）'
+    notice.value = `连通成功（${res.provider || form.value.provider} / ${res.chatModel || form.value.chatModel}）：${res.reply}${extra}`
   } catch (e) {
     error.value = e instanceof Error ? e.message : '测试失败'
   } finally {
@@ -126,7 +159,7 @@ onMounted(load)
     <header class="head">
       <div>
         <h2>大模型配置</h2>
-        <p>配置 OpenAI 兼容接口的密钥与模型；启用后智能助手将基于向量检索生成回答。</p>
+        <p>默认对接通义千问 / DeepSeek（OpenAI 兼容协议，不使用 OpenAI 官方）。</p>
       </div>
       <div class="actions">
         <button type="button" class="ghost" :disabled="loading" @click="load">刷新</button>
@@ -146,7 +179,7 @@ onMounted(load)
       <div class="row switch-row">
         <div>
           <strong>启用大模型</strong>
-          <p>关闭时仍使用关键词 RAG 回落，不调用外部 API。</p>
+          <p>关闭时仅用关键词知识库；启用后客户提问优先走所选模型。</p>
         </div>
         <label class="switch">
           <input v-model="form.enabled" type="checkbox" />
@@ -154,13 +187,27 @@ onMounted(load)
         </label>
       </div>
 
+      <div class="providers">
+        <button
+          v-for="p in presets"
+          :key="p.id"
+          type="button"
+          class="provider"
+          :class="{ active: form.provider === p.id }"
+          @click="applyPreset(p.id)"
+        >
+          {{ p.label }}
+        </button>
+      </div>
+      <p v-if="activePreset?.hint" class="hint">{{ activePreset.hint }}</p>
+
       <label>
-        <span>API Base</span>
-        <input v-model="form.apiBase" placeholder="https://api.openai.com/v1" autocomplete="off" />
+        <span>对话 API Base</span>
+        <input v-model="form.apiBase" placeholder="https://…" autocomplete="off" />
       </label>
 
       <label>
-        <span>API Key</span>
+        <span>{{ form.provider === 'deepseek' ? 'DeepSeek API Key' : 'API Key' }}</span>
         <input
           v-model="form.apiKey"
           type="password"
@@ -170,28 +217,71 @@ onMounted(load)
       </label>
       <label v-if="form.hasApiKey" class="inline">
         <input v-model="form.clearApiKey" type="checkbox" />
-        <span>清除已保存的密钥</span>
+        <span>清除已保存的对话密钥</span>
       </label>
 
       <div class="grid2">
         <label>
           <span>对话模型</span>
-          <input v-model="form.chatModel" placeholder="gpt-4o-mini" />
-        </label>
-        <label>
-          <span>向量模型</span>
-          <input v-model="form.embedModel" placeholder="text-embedding-3-small" />
-        </label>
-        <label>
-          <span>向量维度</span>
-          <input v-model.number="form.embedDim" type="number" min="1" />
+          <input
+            v-model="form.chatModel"
+            :placeholder="form.provider === 'deepseek' ? 'deepseek-chat' : 'qwen-plus'"
+          />
         </label>
         <label>
           <span>温度</span>
           <input v-model.number="form.temperature" type="number" min="0" max="2" step="0.1" />
         </label>
       </div>
+    </section>
 
+    <section class="panel">
+      <strong>向量检索（知识库 Embedding）</strong>
+      <p class="hint">
+        千问可用同一 DashScope Key；DeepSeek 无官方向量接口，请填写千问 Embedding Base / Key。
+      </p>
+
+      <template v-if="showEmbedExtra">
+        <label>
+          <span>向量 API Base</span>
+          <input
+            v-model="form.embedApiBase"
+            placeholder="https://dashscope.aliyuncs.com/compatible-mode/v1"
+            autocomplete="off"
+          />
+        </label>
+        <label>
+          <span>向量 API Key（千问）</span>
+          <input
+            v-model="form.embedApiKey"
+            type="password"
+            :placeholder="
+              form.hasEmbedApiKey
+                ? `已配置 ${form.embedApiKeyMasked}（留空则保留）`
+                : '可与对话 Key 不同；留空则尝试复用对话 Key'
+            "
+            autocomplete="new-password"
+          />
+        </label>
+        <label v-if="form.hasEmbedApiKey" class="inline">
+          <input v-model="form.clearEmbedApiKey" type="checkbox" />
+          <span>清除已保存的向量密钥</span>
+        </label>
+      </template>
+
+      <div class="grid2">
+        <label>
+          <span>向量模型</span>
+          <input v-model="form.embedModel" placeholder="text-embedding-v2" />
+        </label>
+        <label>
+          <span>向量维度</span>
+          <input v-model.number="form.embedDim" type="number" min="1" />
+        </label>
+      </div>
+    </section>
+
+    <section class="panel">
       <label>
         <span>系统提示词</span>
         <textarea v-model="form.systemPrompt" rows="5" />
@@ -213,15 +303,12 @@ onMounted(load)
         <button
           type="button"
           class="primary"
-          :disabled="reindexing || !form.enabled || !form.hasApiKey"
+          :disabled="reindexing || !form.enabled"
           @click="reindex"
         >
           {{ reindexing ? '向量化中…' : '全量重建向量' }}
         </button>
       </div>
-      <p class="hint">
-        条目保存时会自动尝试写入向量；更换模型或首次启用密钥后，请执行一次全量重建。
-      </p>
     </section>
   </div>
 </template>
@@ -267,6 +354,29 @@ onMounted(load)
   border: 1px solid var(--line);
   border-radius: 18px;
   background: rgba(255, 252, 247, 0.78);
+}
+
+.providers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.provider {
+  appearance: none;
+  border: 1px solid var(--line);
+  background: #fff;
+  color: var(--ink);
+  border-radius: 999px;
+  padding: 0.45rem 0.9rem;
+  cursor: pointer;
+  font: inherit;
+}
+
+.provider.active {
+  background: var(--ink);
+  color: #fff7ec;
+  border-color: var(--ink);
 }
 
 .row {

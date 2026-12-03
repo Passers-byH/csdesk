@@ -8,7 +8,7 @@
 - **智能助手分流**：接入后先 Agent 接待，支持「转人工」
 - **技能路由**：账单 / 产品 / 技术 / 综合坐席负载分配
 - **RAG 知识库**：关键词 + **pgvector 向量**混合检索（可在后台增删改查）
-- **大模型接入**：OpenAI 兼容 Chat / Embeddings；管理员可在后台配置 API Base、密钥与模型
+- **大模型接入**：通义千问 Qwen / DeepSeek（OpenAI 兼容协议）；管理员可在后台一键切换并配置密钥
 - **账号体系**：后台登录（客服 / 管理员）、角色与用户管理；**H5 访客入口免登录**
 - **Vue 后台**：总览、接待台、知识库、用户管理、大模型配置
 - **H5 入口**：输入昵称即可咨询，无需注册登录
@@ -57,13 +57,22 @@
 ```bash
 export DATABASE_URL='postgres://csdesk:csdesk@127.0.0.1:5432/csdesk?sslmode=disable'
 # 可选：环境变量覆盖（后台未配置密钥时生效）
-# export LLM_API_KEY=sk-...
-# export LLM_API_BASE=https://api.openai.com/v1
+# export LLM_PROVIDER=qwen   # 或 deepseek
+# export LLM_API_KEY=sk-...  # 千问 DashScope / DeepSeek
+# export LLM_API_BASE=https://dashscope.aliyuncs.com/compatible-mode/v1
+# DeepSeek 对话 + 千问向量时还可设：
+# export LLM_EMBED_API_BASE=https://dashscope.aliyuncs.com/compatible-mode/v1
+# export LLM_EMBED_API_KEY=sk-...
 # 或
 go run ./cmd/server -db "$DATABASE_URL" ...
 ```
 
 服务启动时自动执行 `server/internal/db/migrations/*.sql`（需 Postgres 安装 **pgvector** 扩展）。
+
+| 厂商 | 对话 | 向量 |
+|------|------|------|
+| 通义千问 | `qwen-plus` 等 | `text-embedding-v2`（1536 维） |
+| DeepSeek | `deepseek-chat` | 无官方向量；可另配千问 Embedding |
 
 ## 快速开始
 

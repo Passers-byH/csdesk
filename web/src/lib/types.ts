@@ -75,6 +75,9 @@ export interface LLMSettings {
   apiBase: string
   apiKeyMasked: string
   hasApiKey: boolean
+  embedApiBase: string
+  embedApiKeyMasked: string
+  hasEmbedApiKey: boolean
   chatModel: string
   embedModel: string
   embedDim: number
@@ -82,6 +85,22 @@ export interface LLMSettings {
   systemPrompt: string
   enabled: boolean
   updatedAt: number
+}
+
+export interface LLMProviderPreset {
+  id: string
+  label: string
+  apiBase: string
+  chatModel: string
+  embedModel: string
+  embedDim: number
+  embedApiBase: string
+  hint: string
+}
+
+export interface LLMSettingsResponse {
+  settings: LLMSettings
+  presets: LLMProviderPreset[]
 }
 
 export interface EmbedStatus {

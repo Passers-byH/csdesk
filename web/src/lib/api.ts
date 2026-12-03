@@ -6,6 +6,7 @@ import type {
   EmbedStatus,
   KnowledgeDoc,
   LLMSettings,
+  LLMSettingsResponse,
   RagHit,
   ReindexResult,
   Session,
@@ -93,11 +94,22 @@ export const api = {
   kbSearch: (q: string) => req<RagHit[]>(`/api/kb/search?q=${encodeURIComponent(q)}`),
   kbEmbedStatus: () => req<EmbedStatus>('/api/kb/embed-status'),
   kbReindex: () => req<ReindexResult>('/api/kb/reindex', { method: 'POST' }),
-  llmSettings: () => req<LLMSettings>('/api/llm/settings'),
-  saveLLMSettings: (payload: Partial<LLMSettings> & { apiKey?: string; clearApiKey?: boolean }) =>
-    req<LLMSettings>('/api/llm/settings', {
+  llmSettings: () => req<LLMSettingsResponse>('/api/llm/settings'),
+  saveLLMSettings: (
+    payload: Partial<LLMSettings> & {
+      apiKey?: string
+      clearApiKey?: boolean
+      embedApiKey?: string
+      clearEmbedApiKey?: boolean
+    },
+  ) =>
+    req<LLMSettingsResponse>('/api/llm/settings', {
       method: 'PUT',
       body: JSON.stringify(payload),
     }),
-  testLLM: () => req<{ ok: boolean; reply: string }>('/api/llm/test', { method: 'POST' }),
+  testLLM: () =>
+    req<{ ok: boolean; reply: string; provider?: string; chatModel?: string; embedReady?: boolean }>(
+      '/api/llm/test',
+      { method: 'POST' },
+    ),
 }

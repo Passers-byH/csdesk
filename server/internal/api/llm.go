@@ -17,29 +17,38 @@ func (s *Server) handleLLMSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.Method {
 	case http.MethodGet:
-		writeJSON(w, 200, s.LLMSettings.Get())
+		writeJSON(w, 200, map[string]any{
+			"settings": s.LLMSettings.Get(),
+			"presets":  llm.Presets(),
+		})
 	case http.MethodPut:
 		var body struct {
-			Provider     string  `json:"provider"`
-			APIBase      string  `json:"apiBase"`
-			APIKey       string  `json:"apiKey"`
-			ChatModel    string  `json:"chatModel"`
-			EmbedModel   string  `json:"embedModel"`
-			EmbedDim     int     `json:"embedDim"`
-			Temperature  float64 `json:"temperature"`
-			SystemPrompt string  `json:"systemPrompt"`
-			Enabled      bool    `json:"enabled"`
-			ClearAPIKey  bool    `json:"clearApiKey"`
+			Provider         string  `json:"provider"`
+			APIBase          string  `json:"apiBase"`
+			APIKey           string  `json:"apiKey"`
+			EmbedAPIBase     string  `json:"embedApiBase"`
+			EmbedAPIKey      string  `json:"embedApiKey"`
+			ChatModel        string  `json:"chatModel"`
+			EmbedModel       string  `json:"embedModel"`
+			EmbedDim         int     `json:"embedDim"`
+			Temperature      float64 `json:"temperature"`
+			SystemPrompt     string  `json:"systemPrompt"`
+			Enabled          bool    `json:"enabled"`
+			ClearAPIKey      bool    `json:"clearApiKey"`
+			ClearEmbedAPIKey bool    `json:"clearEmbedApiKey"`
 		}
 		if err := readJSON(r, &body); err != nil {
 			writeJSON(w, 400, map[string]string{"error": "invalid json"})
 			return
 		}
 		updateKey := body.ClearAPIKey || strings.TrimSpace(body.APIKey) != ""
+		updateEmbedKey := body.ClearEmbedAPIKey || strings.TrimSpace(body.EmbedAPIKey) != ""
 		in := llm.Settings{
 			Provider:     body.Provider,
 			APIBase:      strings.TrimSpace(body.APIBase),
 			APIKey:       strings.TrimSpace(body.APIKey),
+			EmbedAPIBase: strings.TrimSpace(body.EmbedAPIBase),
+			EmbedAPIKey:  strings.TrimSpace(body.EmbedAPIKey),
 			ChatModel:    strings.TrimSpace(body.ChatModel),
 			EmbedModel:   strings.TrimSpace(body.EmbedModel),
 			EmbedDim:     body.EmbedDim,
@@ -50,12 +59,18 @@ func (s *Server) handleLLMSettings(w http.ResponseWriter, r *http.Request) {
 		if body.ClearAPIKey {
 			in.APIKey = ""
 		}
-		out, err := s.LLMSettings.Save(in, updateKey)
+		if body.ClearEmbedAPIKey {
+			in.EmbedAPIKey = ""
+		}
+		out, err := s.LLMSettings.Save(in, updateKey, updateEmbedKey)
 		if err != nil {
 			writeJSON(w, 500, map[string]string{"error": err.Error()})
 			return
 		}
-		writeJSON(w, 200, out)
+		writeJSON(w, 200, map[string]any{
+			"settings": out,
+			"presets":  llm.Presets(),
+		})
 	default:
 		writeJSON(w, 405, map[string]string{"error": "method not allowed"})
 	}
@@ -79,7 +94,13 @@ func (s *Server) handleLLMTest(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 502, map[string]string{"error": err.Error()})
 		return
 	}
-	writeJSON(w, 200, map[string]any{"ok": true, "reply": answer})
+	writeJSON(w, 200, map[string]any{
+		"ok":         true,
+		"reply":      answer,
+		"provider":   s.LLM.Settings().Provider,
+		"chatModel":  s.LLM.Settings().ChatModel,
+		"embedReady": s.LLM.EmbedReady(),
+	})
 }
 
 func (s *Server) handleKBEmbedStatus(w http.ResponseWriter, r *http.Request) {
@@ -90,7 +111,8 @@ func (s *Server) handleKBEmbedStatus(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 405, map[string]string{"error": "method not allowed"})
 		return
 	}
-	writeJSON(w, 200, s.RAG.EmbedStatus())
+	st := s.RAG.EmbedStatus()
+	writeJSON(w, 200, st)
 }
 
 func (s *Server) handleKBReindex(w http.ResponseWriter, r *http.Request) {

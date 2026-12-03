@@ -207,7 +207,7 @@ func (e *Engine) Upsert(doc store.KnowledgeDoc) store.KnowledgeDoc {
 	e.docs[doc.ID] = &cp
 	e.mu.Unlock()
 
-	if e.client != nil && e.client.Ready() {
+	if e.client != nil && e.client.EmbedReady() {
 		if err := e.embedDoc(doc); err != nil {
 			log.Printf("rag embed %s: %v", doc.ID, err)
 		}
@@ -237,7 +237,7 @@ func (e *Engine) embedText(doc store.KnowledgeDoc) string {
 }
 
 func (e *Engine) embedDoc(doc store.KnowledgeDoc) error {
-	if e.client == nil || !e.client.Ready() {
+	if e.client == nil || !e.client.EmbedReady() {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -270,7 +270,7 @@ func (e *Engine) EmbedStatus() EmbedStatus {
 		Total:    total,
 		Embedded: embedded,
 		Pending:  total - embedded,
-		LLMReady: e.client != nil && e.client.Ready(),
+		LLMReady: e.client != nil && e.client.EmbedReady(),
 	}
 }
 
@@ -283,8 +283,8 @@ type ReindexResult struct {
 
 func (e *Engine) ReindexAll() ReindexResult {
 	res := ReindexResult{Errors: []string{}}
-	if e.client == nil || !e.client.Ready() {
-		res.Errors = append(res.Errors, "大模型未启用或未配置密钥")
+	if e.client == nil || !e.client.EmbedReady() {
+		res.Errors = append(res.Errors, "向量接口未就绪：请使用通义千问 Embedding，或为 DeepSeek 配置千问向量 API")
 		res.Status = e.EmbedStatus()
 		return res
 	}
@@ -341,7 +341,7 @@ func (e *Engine) retrieveKeyword(query string, topK int) []Hit {
 }
 
 func (e *Engine) retrieveVector(query string, topK int) []Hit {
-	if e.client == nil || !e.client.Ready() {
+	if e.client == nil || !e.client.EmbedReady() {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)

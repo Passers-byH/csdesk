@@ -28,8 +28,33 @@ func (c *Client) Ready() bool {
 	return st.Enabled && strings.TrimSpace(st.APIKey) != "" && strings.TrimSpace(st.APIBase) != ""
 }
 
+func (c *Client) EmbedReady() bool {
+	if !c.Ready() {
+		return false
+	}
+	st := c.settings.GetSecret()
+	base, key := embedEndpoint(st)
+	return base != "" && key != "" && strings.TrimSpace(st.EmbedModel) != ""
+}
+
 func (c *Client) Settings() Settings {
 	return c.settings.GetSecret()
+}
+
+func embedEndpoint(st Settings) (base, key string) {
+	base = strings.TrimSpace(st.EmbedAPIBase)
+	if base == "" {
+		base = strings.TrimSpace(st.APIBase)
+	}
+	key = strings.TrimSpace(st.EmbedAPIKey)
+	if key == "" {
+		key = strings.TrimSpace(st.APIKey)
+	}
+	// DeepSeek chat endpoint cannot do embeddings.
+	if strings.Contains(base, "deepseek.com") {
+		return "", ""
+	}
+	return base, key
 }
 
 type chatMessage struct {
@@ -111,25 +136,28 @@ type embedResponse struct {
 
 func (c *Client) Embed(ctx context.Context, text string) ([]float32, error) {
 	st := c.settings.GetSecret()
-	if !st.Enabled || st.APIKey == "" {
+	if !st.Enabled {
 		return nil, fmt.Errorf("llm not configured")
+	}
+	base, key := embedEndpoint(st)
+	if base == "" || key == "" {
+		return nil, fmt.Errorf("embedding endpoint not configured (DeepSeek 对话需另配千问向量接口)")
 	}
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return nil, fmt.Errorf("empty text")
 	}
-	// Keep payload reasonable for embedding APIs.
 	if len([]rune(text)) > 6000 {
 		r := []rune(text)
 		text = string(r[:6000])
 	}
 	body, _ := json.Marshal(embedRequest{Model: st.EmbedModel, Input: text})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, st.APIBase+"/embeddings", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/embeddings", bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+st.APIKey)
+	req.Header.Set("Authorization", "Bearer "+key)
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return nil, err
@@ -149,7 +177,11 @@ func (c *Client) Embed(ctx context.Context, text string) ([]float32, error) {
 	if len(out.Data) == 0 || len(out.Data[0].Embedding) == 0 {
 		return nil, fmt.Errorf("embed empty response")
 	}
-	return out.Data[0].Embedding, nil
+	vec := out.Data[0].Embedding
+	if st.EmbedDim > 0 && len(vec) != st.EmbedDim {
+		return nil, fmt.Errorf("embed dim mismatch: got %d want %d（千问请用 text-embedding-v2 / 1536 维）", len(vec), st.EmbedDim)
+	}
+	return vec, nil
 }
 
 func truncate(s string, n int) string {
