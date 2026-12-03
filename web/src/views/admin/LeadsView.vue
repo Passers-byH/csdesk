@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import DatePicker from '../../components/DatePicker.vue'
 import { api } from '../../lib/api'
 import type { CSGroup, LeadConvertResult, LeadPageSize, LeadUser } from '../../lib/types'
 import { LEAD_CONVERT_OPTIONS, LEAD_PAGE_SIZES } from '../../lib/types'
@@ -452,23 +453,11 @@ onMounted(async () => {
             </label>
             <label>
               签约时间
-              <input
-                v-model="form.signedAtLocal"
-                class="field"
-                type="date"
-                lang="zh-CN"
-                placeholder="yyyy-MM-dd"
-              />
+              <DatePicker v-model="form.signedAtLocal" placeholder="选择签约日期" />
             </label>
             <label>
               结束时间
-              <input
-                v-model="form.endedAtLocal"
-                class="field"
-                type="date"
-                lang="zh-CN"
-                placeholder="yyyy-MM-dd"
-              />
+              <DatePicker v-model="form.endedAtLocal" placeholder="选择结束日期" />
             </label>
             <div class="money-row">
               <label>
