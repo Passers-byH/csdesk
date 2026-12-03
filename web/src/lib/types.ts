@@ -146,6 +146,8 @@ export interface ReindexResult {
   status: EmbedStatus
 }
 
+export type LeadConvertResult = 'pending' | 'following' | 'signed' | 'lost' | 'ended'
+
 export interface LeadUser {
   id: string
   sessionId?: string
@@ -160,9 +162,25 @@ export interface LeadUser {
   stage?: Stage | string
   csId?: string
   csName?: string
+  convertResult?: LeadConvertResult | string
+  convertNote?: string
+  signedAt?: number
+  endedAt?: number
+  periodAmount?: number
+  deposit?: number
+  convertBy?: string
+  convertAt?: number
   createdAt: number
   updatedAt: number
 }
+
+export const LEAD_CONVERT_OPTIONS: { value: LeadConvertResult; label: string }[] = [
+  { value: 'pending', label: '未转化' },
+  { value: 'following', label: '跟进中' },
+  { value: 'signed', label: '已签约' },
+  { value: 'lost', label: '未成交' },
+  { value: 'ended', label: '已结束' },
+]
 
 export interface LeadPage {
   items: LeadUser[]

@@ -13,26 +13,63 @@ import (
 )
 
 var (
-	ErrLeadNotFound = errors.New("lead not found")
+	ErrLeadNotFound      = errors.New("lead not found")
+	ErrLeadConfirmRequired = errors.New("修改转化结果需要二次确认")
+	ErrLeadBadConvert      = errors.New("无效的转化结果")
 )
+
+// Lead conversion result codes (manual CRM states).
+const (
+	LeadConvertPending   = "pending"   // 未转化
+	LeadConvertFollowing = "following" // 跟进中
+	LeadConvertSigned    = "signed"    // 已签约
+	LeadConvertLost      = "lost"      // 未成交
+	LeadConvertEnded     = "ended"     // 已结束
+)
+
+// NormalizeLeadConvert returns a valid convert_result code.
+func NormalizeLeadConvert(v string) string {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case LeadConvertFollowing, "follow", "跟进中":
+		return LeadConvertFollowing
+	case LeadConvertSigned, "签约", "已签约":
+		return LeadConvertSigned
+	case LeadConvertLost, "未成交", "流失":
+		return LeadConvertLost
+	case LeadConvertEnded, "结束", "已结束", "解约":
+		return LeadConvertEnded
+	case LeadConvertPending, "", "未转化":
+		return LeadConvertPending
+	default:
+		return ""
+	}
+}
 
 // LeadUser is a durable CRM lead (留资用户), isolated by CS group.
 type LeadUser struct {
-	ID        string  `json:"id"`
-	SessionID string  `json:"sessionId,omitempty"`
-	UserID    string  `json:"userId,omitempty"`
-	GroupID   string  `json:"groupId"`
-	Name      string  `json:"name"`
-	Phone     string  `json:"phone"`
-	Address   string  `json:"address"`
-	ClientIP  string  `json:"clientIp,omitempty"`
-	UserLat   float64 `json:"userLat,omitempty"`
-	UserLng   float64 `json:"userLng,omitempty"`
-	Stage     string  `json:"stage,omitempty"`
-	CSID      string  `json:"csId,omitempty"`
-	CSName    string  `json:"csName,omitempty"`
-	CreatedAt int64   `json:"createdAt"`
-	UpdatedAt int64   `json:"updatedAt"`
+	ID            string  `json:"id"`
+	SessionID     string  `json:"sessionId,omitempty"`
+	UserID        string  `json:"userId,omitempty"`
+	GroupID       string  `json:"groupId"`
+	Name          string  `json:"name"`
+	Phone         string  `json:"phone"`
+	Address       string  `json:"address"`
+	ClientIP      string  `json:"clientIp,omitempty"`
+	UserLat       float64 `json:"userLat,omitempty"`
+	UserLng       float64 `json:"userLng,omitempty"`
+	Stage         string  `json:"stage,omitempty"`
+	CSID          string  `json:"csId,omitempty"`
+	CSName        string  `json:"csName,omitempty"`
+	ConvertResult string  `json:"convertResult"`
+	ConvertNote   string  `json:"convertNote,omitempty"`
+	SignedAt      int64   `json:"signedAt,omitempty"`
+	EndedAt       int64   `json:"endedAt,omitempty"`
+	PeriodAmount  float64 `json:"periodAmount,omitempty"`
+	Deposit       float64 `json:"deposit,omitempty"`
+	ConvertBy     string  `json:"convertBy,omitempty"`
+	ConvertAt     int64   `json:"convertAt,omitempty"`
+	CreatedAt     int64   `json:"createdAt"`
+	UpdatedAt     int64   `json:"updatedAt"`
 }
 
 func (l LeadUser) Complete() bool {
@@ -60,7 +97,12 @@ func (l *LeadStore) ctx() (context.Context, context.CancelFunc) {
 
 const leadSelectCols = `
 	id, session_id, user_id, group_id, name, phone, address, client_ip,
-	user_lat, user_lng, stage, cs_id, cs_name, created_at, updated_at`
+	user_lat, user_lng, stage, cs_id, cs_name,
+	COALESCE(convert_result, 'pending'), COALESCE(convert_note, ''),
+	COALESCE(signed_at, 0), COALESCE(ended_at, 0),
+	COALESCE(period_amount, 0), COALESCE(deposit, 0),
+	COALESCE(convert_by, ''), COALESCE(convert_at, 0),
+	created_at, updated_at`
 
 func scanLead(row interface{ Scan(dest ...any) error }) (*LeadUser, error) {
 	var lead LeadUser
@@ -68,12 +110,18 @@ func scanLead(row interface{ Scan(dest ...any) error }) (*LeadUser, error) {
 		&lead.ID, &lead.SessionID, &lead.UserID, &lead.GroupID,
 		&lead.Name, &lead.Phone, &lead.Address, &lead.ClientIP,
 		&lead.UserLat, &lead.UserLng, &lead.Stage, &lead.CSID, &lead.CSName,
+		&lead.ConvertResult, &lead.ConvertNote,
+		&lead.SignedAt, &lead.EndedAt, &lead.PeriodAmount, &lead.Deposit,
+		&lead.ConvertBy, &lead.ConvertAt,
 		&lead.CreatedAt, &lead.UpdatedAt,
 	)
 	if err != nil {
 		return nil, err
 	}
 	lead.GroupID = NormalizeGroupID(lead.GroupID)
+	if lead.ConvertResult = NormalizeLeadConvert(lead.ConvertResult); lead.ConvertResult == "" {
+		lead.ConvertResult = LeadConvertPending
+	}
 	return &lead, nil
 }
 
@@ -287,13 +335,14 @@ func NormalizeLeadPageSize(n int) int {
 
 // LeadListQuery is the filter + pagination input for listing 留资用户.
 type LeadListQuery struct {
-	GroupID      string // enforce viewer group (non-admin); empty = all
-	FilterGroup  string // optional admin filter
-	Stage        string
-	Q            string
-	OnlyComplete bool
-	Page         int
-	PageSize     int
+	GroupID       string // enforce viewer group (non-admin); empty = all
+	FilterGroup   string // optional admin filter
+	Stage         string
+	ConvertResult string
+	Q             string
+	OnlyComplete  bool
+	Page          int
+	PageSize      int
 }
 
 // LeadPage is a paginated lead list result.
@@ -345,6 +394,11 @@ func (l *LeadStore) ListPage(q LeadListQuery) (*LeadPage, error) {
 	if st := strings.TrimSpace(q.Stage); st != "" && st != "all" {
 		where = append(where, fmt.Sprintf("stage=$%d", argN))
 		args = append(args, st)
+		argN++
+	}
+	if cr := NormalizeLeadConvert(q.ConvertResult); cr != "" && strings.TrimSpace(q.ConvertResult) != "" && strings.TrimSpace(q.ConvertResult) != "all" {
+		where = append(where, fmt.Sprintf("convert_result=$%d", argN))
+		args = append(args, cr)
 		argN++
 	}
 	if q.OnlyComplete {
@@ -419,8 +473,25 @@ func (l *LeadStore) ListPage(q LeadListQuery) (*LeadPage, error) {
 	}, nil
 }
 
-// UpdateStaff merges staff edits; optionally reassigns group (admin).
-func (l *LeadStore) UpdateStaff(id string, patch LeadUser, allowGroupChange bool) (*LeadUser, error) {
+// LeadStaffPatch is the staff update payload for contact + conversion fields.
+type LeadStaffPatch struct {
+	Name          string
+	Phone         string
+	Address       string
+	GroupID       string
+	ConvertResult string
+	ConvertNote   string
+	SignedAt      int64
+	EndedAt       int64
+	PeriodAmount  float64
+	Deposit       float64
+	Confirm       bool   // required when convert_result changes
+	OperatorID    string // staff user id for audit
+	OperatorName  string
+}
+
+// UpdateStaff merges staff edits; changing convert_result requires Confirm=true.
+func (l *LeadStore) UpdateStaff(id string, patch LeadStaffPatch, allowGroupChange bool) (*LeadUser, error) {
 	existing, err := l.Get(id)
 	if err != nil {
 		return nil, err
@@ -431,14 +502,61 @@ func (l *LeadStore) UpdateStaff(id string, patch LeadUser, allowGroupChange bool
 	if allowGroupChange && strings.TrimSpace(patch.GroupID) != "" {
 		existing.GroupID = NormalizeGroupID(patch.GroupID)
 	}
-	existing.UpdatedAt = time.Now().UnixMilli()
+
+	nextConvert := existing.ConvertResult
+	if strings.TrimSpace(patch.ConvertResult) != "" {
+		nextConvert = NormalizeLeadConvert(patch.ConvertResult)
+		if nextConvert == "" {
+			return nil, ErrLeadBadConvert
+		}
+	}
+	convertChanged := nextConvert != existing.ConvertResult
+	if convertChanged && !patch.Confirm {
+		return nil, ErrLeadConfirmRequired
+	}
+
+	existing.ConvertNote = strings.TrimSpace(patch.ConvertNote)
+	existing.SignedAt = patch.SignedAt
+	existing.EndedAt = patch.EndedAt
+	if existing.EndedAt > 0 && existing.SignedAt > 0 && existing.EndedAt < existing.SignedAt {
+		return nil, fmt.Errorf("结束时间不能早于签约时间")
+	}
+	if patch.PeriodAmount < 0 || patch.Deposit < 0 {
+		return nil, fmt.Errorf("金额不能为负数")
+	}
+	existing.PeriodAmount = patch.PeriodAmount
+	existing.Deposit = patch.Deposit
+	now := time.Now().UnixMilli()
+	if convertChanged {
+		existing.ConvertResult = nextConvert
+		existing.ConvertAt = now
+		if patch.OperatorName != "" {
+			existing.ConvertBy = patch.OperatorName
+		} else {
+			existing.ConvertBy = patch.OperatorID
+		}
+		if existing.ConvertResult == LeadConvertSigned && existing.SignedAt == 0 {
+			existing.SignedAt = now
+		}
+		if existing.ConvertResult == LeadConvertEnded && existing.EndedAt == 0 {
+			existing.EndedAt = now
+		}
+	}
+	existing.UpdatedAt = now
 
 	ctx, cancel := l.ctx()
 	defer cancel()
 	_, err = l.pool.Exec(ctx, `
-		UPDATE lead_users SET name=$2, phone=$3, address=$4, group_id=$5, updated_at=$6
+		UPDATE lead_users SET
+			name=$2, phone=$3, address=$4, group_id=$5,
+			convert_result=$6, convert_note=$7, signed_at=$8, ended_at=$9,
+			period_amount=$10, deposit=$11, convert_by=$12, convert_at=$13,
+			updated_at=$14
 		WHERE id=$1`,
-		existing.ID, existing.Name, existing.Phone, existing.Address, existing.GroupID, existing.UpdatedAt,
+		existing.ID, existing.Name, existing.Phone, existing.Address, existing.GroupID,
+		existing.ConvertResult, existing.ConvertNote, existing.SignedAt, existing.EndedAt,
+		existing.PeriodAmount, existing.Deposit, existing.ConvertBy, existing.ConvertAt,
+		existing.UpdatedAt,
 	)
 	if err != nil {
 		return nil, err

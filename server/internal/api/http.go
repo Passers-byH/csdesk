@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -172,12 +173,13 @@ func (s *Server) handleLeads(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	query := store.LeadListQuery{
-		Stage:        q.Get("stage"),
-		Q:            q.Get("q"),
-		OnlyComplete: q.Get("onlyComplete") == "1" || strings.EqualFold(q.Get("onlyComplete"), "true"),
-		FilterGroup:  q.Get("groupId"),
-		Page:         page,
-		PageSize:     pageSize,
+		Stage:         q.Get("stage"),
+		ConvertResult: q.Get("convertResult"),
+		Q:             q.Get("q"),
+		OnlyComplete:  q.Get("onlyComplete") == "1" || strings.EqualFold(q.Get("onlyComplete"), "true"),
+		FilterGroup:   q.Get("groupId"),
+		Page:          page,
+		PageSize:      pageSize,
 	}
 	if !isAdmin {
 		query.GroupID = groupID
@@ -224,26 +226,54 @@ func (s *Server) handleLeadItem(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, lead)
 	case http.MethodPut, http.MethodPatch:
 		var body struct {
-			Name    string `json:"name"`
-			Phone   string `json:"phone"`
-			Address string `json:"address"`
-			GroupID string `json:"groupId"`
+			Name          string  `json:"name"`
+			Phone         string  `json:"phone"`
+			Address       string  `json:"address"`
+			GroupID       string  `json:"groupId"`
+			ConvertResult string  `json:"convertResult"`
+			ConvertNote   string  `json:"convertNote"`
+			SignedAt      int64   `json:"signedAt"`
+			EndedAt       int64   `json:"endedAt"`
+			PeriodAmount  float64 `json:"periodAmount"`
+			Deposit       float64 `json:"deposit"`
+			Confirm       bool    `json:"confirm"`
 		}
 		if err := readJSON(r, &body); err != nil {
 			writeJSON(w, 400, map[string]string{"error": "invalid json"})
 			return
 		}
-		updated, err := s.Leads.UpdateStaff(id, store.LeadUser{
-			Name:    body.Name,
-			Phone:   body.Phone,
-			Address: body.Address,
-			GroupID: body.GroupID,
+		opName := claims.Username
+		if user, err := s.Users.GetByID(claims.UserID); err == nil && user != nil {
+			if user.DisplayName != "" {
+				opName = user.DisplayName
+			} else if user.Username != "" {
+				opName = user.Username
+			}
+		}
+		updated, err := s.Leads.UpdateStaff(id, store.LeadStaffPatch{
+			Name:          body.Name,
+			Phone:         body.Phone,
+			Address:       body.Address,
+			GroupID:       body.GroupID,
+			ConvertResult: body.ConvertResult,
+			ConvertNote:   body.ConvertNote,
+			SignedAt:      body.SignedAt,
+			EndedAt:       body.EndedAt,
+			PeriodAmount:  body.PeriodAmount,
+			Deposit:       body.Deposit,
+			Confirm:       body.Confirm,
+			OperatorID:    claims.UserID,
+			OperatorName:  opName,
 		}, isAdmin)
 		if err != nil {
-			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			code := 400
+			if errors.Is(err, store.ErrLeadConfirmRequired) {
+				code = 409
+			}
+			writeJSON(w, code, map[string]string{"error": err.Error()})
 			return
 		}
-		// Mirror edits onto the linked session (without re-upsert side effects).
+		// Mirror contact edits onto the linked session (without re-upsert side effects).
 		if updated.SessionID != "" {
 			_, _ = s.Store.UpdateSession(updated.SessionID, func(sess *store.Session) {
 				sess.LeadName = updated.Name

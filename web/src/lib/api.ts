@@ -11,6 +11,7 @@ import type {
   LeadUser,
   LeadPage,
   LeadPageSize,
+  LeadConvertResult,
   LLMSettings,
   LLMSettingsResponse,
   RagHit,
@@ -76,6 +77,7 @@ export const api = {
     page?: number
     pageSize?: LeadPageSize | number
     stage?: string
+    convertResult?: string
     q?: string
     groupId?: string
     onlyComplete?: boolean
@@ -84,6 +86,9 @@ export const api = {
     if (params?.page) qs.set('page', String(params.page))
     if (params?.pageSize) qs.set('pageSize', String(params.pageSize))
     if (params?.stage && params.stage !== 'all') qs.set('stage', params.stage)
+    if (params?.convertResult && params.convertResult !== 'all') {
+      qs.set('convertResult', params.convertResult)
+    }
     if (params?.q?.trim()) qs.set('q', params.q.trim())
     if (params?.groupId && params.groupId !== 'all') qs.set('groupId', params.groupId)
     if (params?.onlyComplete) qs.set('onlyComplete', '1')
@@ -92,7 +97,19 @@ export const api = {
   },
   updateLeadUser: (
     id: string,
-    payload: { name?: string; phone?: string; address?: string; groupId?: string },
+    payload: {
+      name?: string
+      phone?: string
+      address?: string
+      groupId?: string
+      convertResult?: LeadConvertResult | string
+      convertNote?: string
+      signedAt?: number
+      endedAt?: number
+      periodAmount?: number
+      deposit?: number
+      confirm?: boolean
+    },
   ) =>
     req<LeadUser>(`/api/leads/${id}`, {
       method: 'PUT',
