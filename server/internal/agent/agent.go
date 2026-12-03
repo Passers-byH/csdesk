@@ -11,7 +11,7 @@ import (
 	"github.com/csdesk/im-server/internal/rag"
 )
 
-// Bot is the pre-CS triage agent. It answers from RAG (+ optional LLM), then offers human handoff.
+// Bot is the pre-CS triage agent. Customer questions prefer the LLM when configured.
 type Bot struct {
 	RAG *rag.Engine
 	LLM *llm.Client
@@ -24,6 +24,17 @@ type Reply struct {
 	Skill      string
 	SuggestCS  bool
 	Confidence float64
+}
+
+func (b *Bot) LLMReady() bool {
+	return b.LLM != nil && b.LLM.Ready()
+}
+
+func (b *Bot) Welcome() string {
+	if b.LLMReady() {
+		return "您好，我是澄听 AI 客服。请直接描述您的问题，我会结合知识库由大模型为您解答；需要人工时回复「转人工」即可。"
+	}
+	return "您好，我是智能客服助手。当前大模型尚未配置，将先用知识库检索作答。管理员可在后台「大模型」页填写 API 密钥后启用 AI；需要人工时回复「转人工」。"
 }
 
 func (b *Bot) Handle(userText string) Reply {
@@ -46,6 +57,7 @@ func (b *Bot) Handle(userText string) Reply {
 	hits := b.RAG.Retrieve(text, 3)
 	skill := rag.InferSkill(text, hits)
 
+	// Prefer large model for every customer question once configured.
 	if reply, ok := b.tryLLM(text, hits, skill); ok {
 		return reply
 	}
@@ -62,6 +74,9 @@ func (b *Bot) Handle(userText string) Reply {
 			top.Doc.Title, top.Doc.Content)
 		if len(refs) > 1 {
 			msg += "\n\n相关条目：" + strings.Join(refs, "、")
+		}
+		if !b.LLMReady() {
+			msg += "\n\n（提示：后台尚未启用大模型，当前为知识库原文回复。）"
 		}
 		return Reply{
 			Content:    msg,
@@ -87,6 +102,15 @@ func (b *Bot) Handle(userText string) Reply {
 		}
 	}
 
+	if !b.LLMReady() {
+		return Reply{
+			Content:   "这个问题知识库暂无直接命中，且后台尚未配置大模型密钥，无法生成 AI 回答。请管理员在「大模型」页填写 API Key 并启用；您也可回复「转人工」。",
+			Source:    "fallback",
+			Skill:     skill,
+			SuggestCS: true,
+		}
+	}
+
 	return Reply{
 		Content:   "这个问题我暂时没有十足把握。您可以补充更多细节，或直接回复「转人工」，我帮您分配对应客服（账单 / 产品 / 技术）。",
 		Source:    "fallback",
@@ -96,20 +120,8 @@ func (b *Bot) Handle(userText string) Reply {
 }
 
 func (b *Bot) tryLLM(userText string, hits []rag.Hit, skill string) (Reply, bool) {
-	if b.LLM == nil || !b.LLM.Ready() || len(hits) == 0 {
+	if !b.LLMReady() {
 		return Reply{}, false
-	}
-	// Require at least a weak retrieval hit before asking the model.
-	if hits[0].Score < 0.7 {
-		return Reply{}, false
-	}
-
-	var kb strings.Builder
-	for i, h := range hits {
-		if i >= 3 {
-			break
-		}
-		fmt.Fprintf(&kb, "【%d】标题：%s\n分类：%s\n内容：%s\n\n", i+1, h.Doc.Title, h.Doc.Category, h.Doc.Content)
 	}
 
 	st := b.LLM.Settings()
@@ -117,9 +129,22 @@ func (b *Bot) tryLLM(userText string, hits []rag.Hit, skill string) (Reply, bool
 	if strings.TrimSpace(system) == "" {
 		system = "你是澄听智能客服助手。请基于知识库片段回答，勿编造政策。资料不足时建议转人工。"
 	}
-	user := fmt.Sprintf("知识库片段：\n%s\n用户问题：%s\n\n请用简洁中文回答。若知识库不足以回答，明确说明并建议转人工。", kb.String(), userText)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+	var user string
+	if len(hits) > 0 {
+		var kb strings.Builder
+		for i, h := range hits {
+			if i >= 4 {
+				break
+			}
+			fmt.Fprintf(&kb, "【%d】标题：%s\n分类：%s\n内容：%s\n\n", i+1, h.Doc.Title, h.Doc.Category, h.Doc.Content)
+		}
+		user = fmt.Sprintf("知识库片段：\n%s\n用户问题：%s\n\n请用简洁中文回答。优先依据知识库；若不足请明确说明并建议转人工。", kb.String(), userText)
+	} else {
+		user = fmt.Sprintf("当前知识库未检索到高度相关条目。\n用户问题：%s\n\n请用简洁中文回答；若无法确定，请说明并建议转人工，不要编造公司政策。", userText)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 	answer, err := b.LLM.Chat(ctx, system, user)
 	if err != nil {
@@ -132,13 +157,19 @@ func (b *Bot) tryLLM(userText string, hits []rag.Hit, skill string) (Reply, bool
 	if !strings.Contains(answer, "转人工") {
 		answer += "\n\n如需人工协助，可回复「转人工」。"
 	}
+	conf := 0.5
+	suggest := true
+	if len(hits) > 0 {
+		conf = hits[0].Score
+		suggest = hits[0].Score < 2.0 || strings.Contains(answer, "转人工")
+	}
 	return Reply{
 		Content:    answer,
 		Source:     "llm",
 		Hits:       hits,
 		Skill:      skill,
-		SuggestCS:  hits[0].Score < 2.0 || strings.Contains(answer, "转人工"),
-		Confidence: hits[0].Score,
+		SuggestCS:  suggest,
+		Confidence: conf,
 	}, true
 }
 

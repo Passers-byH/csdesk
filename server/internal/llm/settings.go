@@ -59,15 +59,24 @@ func (s *SettingsStore) Reload() error {
 		return err
 	}
 	key, _ := Decrypt(enc)
-	if env := strings.TrimSpace(os.Getenv("LLM_API_KEY")); env != "" && key == "" {
-		key = env
+	envKey := strings.TrimSpace(os.Getenv("LLM_API_KEY"))
+	if envKey != "" && key == "" {
+		key = envKey
 	}
-	if env := strings.TrimSpace(os.Getenv("LLM_API_BASE")); env != "" && st.APIBase == "" {
+	if env := strings.TrimSpace(os.Getenv("LLM_API_BASE")); env != "" {
 		st.APIBase = env
 	}
 	st.APIKey = key
 	st.HasAPIKey = key != ""
 	st.APIKeyMasked = MaskKey(key)
+	// Env key implies AI should be available unless explicitly disabled.
+	if envKey != "" {
+		if v := strings.ToLower(strings.TrimSpace(os.Getenv("LLM_ENABLED"))); v == "0" || v == "false" || v == "off" {
+			st.Enabled = false
+		} else {
+			st.Enabled = true
+		}
+	}
 	if st.EmbedDim <= 0 {
 		st.EmbedDim = 1536
 	}

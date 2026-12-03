@@ -2,7 +2,7 @@
 import { onMounted, onUnmounted, ref } from 'vue'
 import { api } from '../../lib/api'
 
-const stats = ref<Record<string, number>>({})
+const stats = ref<Record<string, number | boolean>>({})
 const engine = ref('gnet')
 const error = ref('')
 let timer = 0
@@ -59,13 +59,25 @@ onUnmounted(() => clearInterval(timer))
         <span>知识条目</span>
         <strong>{{ stats.knowledgeDocs ?? '—' }}</strong>
       </article>
+      <article>
+        <span>大模型</span>
+        <strong>{{ stats.llmReady ? '已就绪' : '未启用' }}</strong>
+      </article>
+      <article>
+        <span>已向量化</span>
+        <strong>{{ stats.kbEmbedded ?? '—' }}</strong>
+      </article>
     </div>
+
+    <p v-if="!stats.llmReady" class="warn">
+      客户接入时要走 AI 回答，请先到「大模型」页填写 API Base / Key 并启用，再执行知识库向量化。
+    </p>
 
     <section class="flow">
       <h3>标准接待流</h3>
       <ol>
-        <li>用户从 H5 接入，先与智能助手对话。</li>
-        <li>助手检索 RAG 知识库回答常见问题。</li>
+        <li>用户从 H5 接入，先与 AI 助手对话。</li>
+        <li>助手检索知识库，并由大模型生成回答（未配置密钥时回落原文检索）。</li>
         <li>用户转人工或助手判断需升级时进入队列。</li>
         <li>系统按技能（账单 / 产品 / 技术 / 综合）分配坐席。</li>
         <li>客服在接待台接手并结束会话。</li>
@@ -92,6 +104,15 @@ header p {
 
 .error {
   color: var(--danger);
+}
+
+.warn {
+  margin: 1rem 0 0;
+  padding: 0.85rem 1rem;
+  border-radius: 12px;
+  background: rgba(196, 120, 40, 0.12);
+  color: var(--amber-deep);
+  font-size: 0.92rem;
 }
 
 .cards {

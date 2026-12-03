@@ -308,14 +308,19 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 			online++
 		}
 	}
+	llmReady := s.LLM != nil && s.LLM.Ready()
+	embed := s.RAG.EmbedStatus()
 	writeJSON(w, 200, map[string]any{
-		"sessions":       len(sessions),
-		"stageAgent":     agentN,
-		"stageQueued":    queuedN,
-		"stageHuman":     humanN,
-		"stageClosed":    closedN,
-		"queueLen":       s.Store.QueueLen(),
-		"csOnline":       online,
-		"knowledgeDocs":  len(s.RAG.List()),
+		"sessions":      len(sessions),
+		"stageAgent":    agentN,
+		"stageQueued":   queuedN,
+		"stageHuman":    humanN,
+		"stageClosed":   closedN,
+		"queueLen":      s.Store.QueueLen(),
+		"csOnline":      online,
+		"knowledgeDocs": len(s.RAG.List()),
+		"llmReady":      llmReady,
+		"kbEmbedded":    embed.Embedded,
+		"kbPending":     embed.Pending,
 	})
 }

@@ -53,7 +53,15 @@ function onEnvelope(env: Envelope) {
     scrollBottom()
     return
   }
+  if (env.type === 'typing') {
+    typing.value = true
+    if (env.fromRole === 'cs') {
+      setTimeout(() => (typing.value = false), 1500)
+    }
+    return
+  }
   if (env.type === 'chat' || env.type === 'agent_reply' || env.type === 'system') {
+    if (env.type === 'agent_reply') typing.value = false
     upsertMessage({
       id: env.id,
       sessionId: env.sessionId || '',
@@ -78,9 +86,20 @@ function onEnvelope(env: Envelope) {
     session.value = env.meta.session as Session
     if (env.meta.message) upsertMessage(env.meta.message as ChatMessage)
   }
-  if (env.type === 'typing' && env.fromRole === 'cs') {
-    typing.value = true
-    setTimeout(() => (typing.value = false), 1500)
+}
+
+function sourceLabel(source?: string) {
+  switch (source) {
+    case 'llm':
+      return 'AI 大模型'
+    case 'rag':
+      return '知识库'
+    case 'system':
+      return '系统'
+    case 'fallback':
+      return '待补充'
+    default:
+      return ''
   }
 }
 
@@ -111,6 +130,7 @@ function startChat() {
 function send() {
   const text = draft.value.trim()
   if (!text || !session.value || session.value.stage === 'closed') return
+  if (session.value.stage === 'agent') typing.value = true
   sock?.send({ type: 'chat', sessionId: session.value.id, content: text })
   draft.value = ''
   suggestCS.value = false
@@ -152,7 +172,7 @@ onUnmounted(() => sock?.close())
         <p class="eyebrow">CSDesk H5 接入</p>
         <h2>把问题说清楚，我们来接住。</h2>
         <p class="sub">
-          智能助手先查知识库处理常见问题；需要专人时再按账单 / 产品 / 技术分流到客服。
+          AI 大模型结合知识库先答常见问题；需要专人时再按账单 / 产品 / 技术分流到客服。
         </p>
       </div>
       <form class="start-form" @submit.prevent="startChat">
@@ -175,11 +195,14 @@ onUnmounted(() => sock?.close())
         >
           <header>
             <strong>{{ m.fromName || m.fromRole }}</strong>
+            <em v-if="sourceLabel(m.source)">{{ sourceLabel(m.source) }}</em>
             <span>{{ formatTime(m.ts) }}</span>
           </header>
           <p>{{ m.content }}</p>
         </article>
-        <div v-if="typing" class="typing">客服正在输入…</div>
+        <div v-if="typing" class="typing">
+          {{ session?.stage === 'agent' ? 'AI 正在思考…' : '客服正在输入…' }}
+        </div>
       </div>
 
       <div v-if="suggestCS && session?.stage === 'agent'" class="suggest">
@@ -355,11 +378,24 @@ onUnmounted(() => sock?.close())
 
 .bubble header {
   display: flex;
-  justify-content: space-between;
-  gap: 0.75rem;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem 0.75rem;
   margin-bottom: 0.35rem;
   font-size: 0.75rem;
   color: var(--muted);
+}
+
+.bubble header em {
+  font-style: normal;
+  padding: 0.05rem 0.4rem;
+  border-radius: 999px;
+  background: rgba(11, 61, 74, 0.1);
+  color: var(--ink-soft);
+}
+
+.bubble header span {
+  margin-left: auto;
 }
 
 .bubble p {

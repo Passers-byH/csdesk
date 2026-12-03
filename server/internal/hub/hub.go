@@ -192,7 +192,7 @@ func (h *Hub) handleJoin(c *Client, env protocol.Envelope) {
 			welcome := store.ChatMessage{
 				ID: uuid.NewString(), SessionID: sess.ID,
 				From: "agent-bot", FromRole: protocol.RoleAgent, FromName: "智能助手",
-				Content: "您好，我是智能客服助手。可先描述您的问题，我会查阅知识库作答；需要人工时回复「转人工」即可。",
+				Content: h.Bot.Welcome(),
 				Ts: now, Source: "system",
 			}
 			if err := h.Store.AppendMessage(welcome); err != nil {
@@ -289,6 +289,13 @@ func (h *Hub) handleChat(c *Client, env protocol.Envelope) {
 }
 
 func (h *Hub) replyAsAgent(sess *store.Session, userText string) {
+	// Show typing while the model / RAG runs so the guest sees progress.
+	h.sendToUser(sess.UserID, protocol.Envelope{
+		ID: uuid.NewString(), Type: protocol.TypeTyping, SessionID: sess.ID,
+		From: "agent-bot", FromRole: protocol.RoleAgent, FromName: "智能助手",
+		Ts: time.Now().UnixMilli(),
+	})
+
 	reply := h.Bot.Handle(userText)
 	now := time.Now().UnixMilli()
 	msg := store.ChatMessage{
@@ -305,6 +312,8 @@ func (h *Hub) replyAsAgent(sess *store.Session, userText string) {
 		"skill":      reply.Skill,
 		"confidence": reply.Confidence,
 		"hits":       reply.Hits,
+		"source":     reply.Source,
+		"llmReady":   h.Bot.LLMReady(),
 	}
 	env := protocol.Envelope{
 		ID: msg.ID, Type: protocol.TypeAgentReply, SessionID: sess.ID,
@@ -314,7 +323,7 @@ func (h *Hub) replyAsAgent(sess *store.Session, userText string) {
 	h.sendToUser(sess.UserID, env)
 	h.broadcastToCS(protocol.Envelope{
 		ID: uuid.NewString(), Type: protocol.TypeAck, SessionID: sess.ID,
-		Content: "agent_reply", Meta: map[string]any{"message": msg}, Ts: now,
+		Content: "agent_reply", Meta: map[string]any{"message": msg, "source": reply.Source}, Ts: now,
 	})
 
 	if reply.SuggestCS && (reply.Source == "system" || agent.IsExplicitEscalate(userText)) {
